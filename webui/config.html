@@ -17,42 +17,69 @@
                             $watch('context.projectName', () => dreamStats.load(context.projectName, context.agentProfileKey));
                             $watch('context.agentProfileKey', () => dreamStats.load(context.projectName, context.agentProfileKey))"
                         x-destroy="dreamStats.cleanup()" :aria-busy="dreamStats.loading">
-                        <header class="autodream-night">
-                            <svg class="autodream-sky" viewBox="0 0 360 150" fill="none" aria-hidden="true" focusable="false">
-                                <path d="M246 26a38 38 0 1 0 45 54 32 32 0 0 1-45-54Z" fill="currentColor" opacity=".85"/>
-                                <g fill="currentColor">
-                                    <circle cx="39" cy="40" r="1.3" opacity=".35"/><circle cx="80" cy="93" r="1.5" opacity=".6"/>
-                                    <circle cx="114" cy="28" r="1" opacity=".5"/><circle cx="155" cy="61" r="2" opacity=".65"/>
-                                    <circle cx="171" cy="114" r="1" opacity=".4"/><circle cx="212" cy="17" r="1.2" opacity=".5"/>
-                                    <circle cx="306" cy="31" r="1.4" opacity=".4"/><circle cx="337" cy="100" r="1" opacity=".6"/>
-                                    <circle cx="286" cy="130" r="1.2" opacity=".3"/>
-                                </g>
-                                <path d="m73 42 0 10m-5-5h10m124 44v10m-5-5h10m125-39v14m-7-7h14" stroke="currentColor" stroke-linecap="round" opacity=".7"/>
-                                <path d="m80 93 75-32 45 35 53 23" stroke="currentColor" stroke-width=".7" stroke-dasharray="2 5" opacity=".18"/>
-                                <path d="M13 145c87-20 175-8 277-16" stroke="currentColor" opacity=".08"/>
-                            </svg>
+                        <header class="autodream-night" :class="{ 'is-dreaming': dreamStats.data?.running }">
+                            <div class="autodream-sky" aria-hidden="true"
+                                x-init="new ResizeObserver(() => dreamStats.box = [$el.clientWidth, $el.clientHeight]).observe($el)">
+                                <template x-if="dreamStats.lines">
+                                    <svg class="autodream-lines" focusable="false">
+                                        <path :d="dreamStats.lines" pathLength="100"/>
+                                        <path class="autodream-pulse" :d="dreamStats.lines" pathLength="100"/>
+                                    </svg>
+                                </template>
+                                <template x-for="star in dreamStats.sky.stars" :key="star.file">
+                                    <span class="autodream-star" :class="{ 'is-fresh': star.fresh, 'is-rule': star.rule }"
+                                        :style="`left:${star.x}%;top:${star.y}%;--s:${star.size}px;--d:${star.delay}s`"
+                                        @pointerenter="dreamStats.named = star" @pointerleave="dreamStats.named = null"
+                                        @click="dreamStats.named = star"></span>
+                                </template>
+                                <i class="autodream-shoot"></i>
+                                <svg class="autodream-moon" viewBox="0 0 100 100" focusable="false">
+                                    <circle cx="50" cy="50" r="40"/>
+                                    <path :d="dreamStats.moon(config)"/>
+                                    <g><circle cx="62" cy="36" r="6"/><circle cx="70" cy="60" r="4"/><circle cx="52" cy="66" r="7"/><circle cx="40" cy="42" r="3.5"/></g>
+                                </svg>
+                                <span class="autodream-zs"><i>z</i><i>z</i><i>z</i></span>
+                                <svg class="autodream-hills" viewBox="0 0 100 20" preserveAspectRatio="none" focusable="false">
+                                    <path d="M0 20V13C10 8 18 9 28 12S46 16 58 11S82 5 100 10V20Z"/>
+                                    <path d="M0 20V16C14 12 24 17 38 16S60 11 74 14S92 17 100 15V20Z"/>
+                                </svg>
+                                <span class="autodream-starname" x-show="dreamStats.named" x-text="dreamStats.named?.title"
+                                    :class="{ 'is-right': dreamStats.named?.x > 72 }"
+                                    :style="`left:${dreamStats.named?.x}%;top:${dreamStats.named?.y}%`"></span>
+                            </div>
                             <div class="autodream-night-copy">
-                                <h3>Dream journal</h3>
-                                <span class="autodream-status" role="status" x-text="dreamStats.status(config, $store.pluginToggle?.status)"></span>
+                                <h3><span>Dream journal</span></h3>
+                                <div class="autodream-actions">
+                                    <span class="autodream-status" role="status">
+                                        <span x-text="dreamStats.status(config, $store.pluginToggle?.status)"></span><i x-show="dreamStats.data?.running" aria-hidden="true"><b>.</b><b>.</b><b>.</b></i>
+                                    </span>
+                                    <button type="button" class="button autodream-dream"
+                                        :disabled="!dreamStats.canDream($store.pluginToggle?.status)"
+                                        :title="dreamStats.data?.pending_sessions ? 'Start a dream without waiting' : 'No chat has new activity yet'"
+                                        @click="dreamStats.dreamNow(context.projectName, context.agentProfileKey)">Dream now</button>
+                                </div>
                             </div>
                             <button type="button" class="button autodream-refresh" title="Refresh dream statistics"
                                 aria-label="Refresh dream statistics" :disabled="dreamStats.loading"
-                                @click="dreamStats.load(context.projectName, context.agentProfileKey)">
+                                @click="dreamStats.load(context.projectName, context.agentProfileKey, true)">
                                 <x-icon name="refresh"></x-icon>
                             </button>
                         </header>
                         <div class="autodream-metrics">
-                            <div><span>Dreams completed</span><strong x-text="dreamStats.number(dreamStats.stats.completed_dreams)"></strong></div>
-                            <div><span>Estimated tokens</span><strong x-text="dreamStats.number((dreamStats.stats.input_tokens || 0) + (dreamStats.stats.output_tokens || 0))"></strong></div>
-                            <div><span>Model calls</span><strong x-text="dreamStats.number(dreamStats.stats.model_calls)"></strong></div>
-                            <div><span>Last duration</span><strong x-text="dreamStats.duration(dreamStats.last.duration_seconds)"></strong></div>
+                            <div><span>Dreams</span><strong x-text="dreamStats.number(dreamStats.shown.dreams)"></strong></div>
+                            <div><span>Memories kept</span><strong x-text="dreamStats.number(dreamStats.shown.memories)"></strong></div>
+                            <div><span>Tidied away</span><strong x-text="dreamStats.number(dreamStats.shown.tidied)"></strong></div>
+                            <div><span>Last dream took</span><strong x-text="dreamStats.duration(dreamStats.last.duration_seconds)"></strong></div>
                         </div>
                         <div class="autodream-details">
                             <div class="autodream-detail"><span>Last dream</span><span x-text="dreamStats.lastDream"></span></div>
                             <div class="autodream-detail"><span>Memory scope</span><code x-text="dreamStats.data?.memory_scope || '—'"></code></div>
-                            <div class="autodream-detail"><span>Input / output tokens</span><span x-text="`${dreamStats.number(dreamStats.stats.input_tokens)} / ${dreamStats.number(dreamStats.stats.output_tokens)}`"></span></div>
-                            <div class="autodream-detail"><span>Raw memories removed</span><span x-text="dreamStats.number(dreamStats.stats.removed_memories)"></span></div>
-                            <div class="autodream-detail"><span>Memory files / failed dreams</span><span x-text="`${dreamStats.data?.memory_file_count ?? '—'} / ${dreamStats.number(dreamStats.stats.failed_dreams)}`"></span></div>
+                            <div class="autodream-detail"><span>Estimated tokens in / out</span><span x-text="`${dreamStats.number(dreamStats.stats.input_tokens)} / ${dreamStats.number(dreamStats.stats.output_tokens)}`"></span></div>
+                            <div class="autodream-detail"><span>Model calls / failed dreams</span><span x-text="`${dreamStats.number(dreamStats.stats.model_calls)} / ${dreamStats.number(dreamStats.stats.failed_dreams)}`"></span></div>
+                            <details class="autodream-entry" x-show="dreamStats.entry.length">
+                                <summary>Read the last entry</summary>
+                                <ul><template x-for="line in dreamStats.entry"><li x-text="line"></li></template></ul>
+                            </details>
                         </div>
                     </section>
                 </template>
@@ -120,14 +147,70 @@
         </template>
     </div>
     <style>
-        .autodream-journal { margin: 1.25rem 0 1.75rem; border: 1px solid var(--color-border); border-radius: 12px; overflow: hidden; background: var(--color-background); }
-        .autodream-night { position: relative; isolation: isolate; padding: 1.4rem 1.4rem 1.2rem; background: var(--color-panel); min-height: 166px; }
-        .autodream-sky { position: absolute; right: 1rem; top: 0; height: 100%; width: 52%; color: var(--color-text); z-index: -1; }
-        .autodream-night-copy { max-width: 65%; }
-        .autodream-night h3 { margin: 0 0 1rem; font-size: 1.45rem; font-weight: 500; letter-spacing: -.035em; color: var(--color-text); }
-        .autodream-status { display: inline-block; padding: .25rem .55rem; border: 1px solid var(--color-border); border-radius: 20px; font-size: .7rem; background: var(--color-background); }
-        .autodream-refresh { position: absolute; top: .75rem; right: .75rem; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; background: var(--color-panel); }
-        .autodream-refresh:focus-visible { outline: 2px solid var(--color-text); outline-offset: 3px; }
+        /* The header is night in both themes, so it brings its own colours. */
+        .autodream-journal { --ad-ink: #f3efe4; --ad-moon: #f4d58d; --ad-line: rgb(243 239 228 / .2); --ad-ease: cubic-bezier(.2,.8,.2,1); --ad-enter: cubic-bezier(.22,1,.36,1);
+            margin: 1.25rem 0 1.75rem; border: 1px solid var(--color-border); border-radius: 12px; overflow: hidden; background: var(--color-background); }
+        .autodream-night { position: relative; isolation: isolate; overflow: hidden; padding: 1.4rem 1.4rem 1.2rem; min-height: 214px; color: var(--ad-ink);
+            background-image: radial-gradient(circle at 52% 18%, var(--ad-line) 0 1px, transparent 1.6px), radial-gradient(circle at 63% 64%, var(--ad-line) 0 1px, transparent 1.6px),
+                radial-gradient(circle at 71% 12%, var(--ad-line) 0 .8px, transparent 1.4px), radial-gradient(circle at 93% 58%, var(--ad-line) 0 1px, transparent 1.6px),
+                radial-gradient(circle at 34% 70%, var(--ad-line) 0 .8px, transparent 1.4px), radial-gradient(circle at 12% 66%, var(--ad-line) 0 1px, transparent 1.6px),
+                radial-gradient(60% 90% at 80% 46%, rgb(244 213 141 / .1), transparent 70%), linear-gradient(180deg, #08111c, #0e2233 62%, #16354d); }
+        .autodream-sky { position: absolute; inset: 0; z-index: -1; animation: autodream-settle 900ms var(--ad-enter) both; }
+        .autodream-lines { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: var(--ad-ink); stroke-width: 1; stroke-linecap: round; }
+        .autodream-lines path { opacity: .22; stroke-dasharray: 100; animation: autodream-draw 1100ms var(--ad-enter) both; }
+        .autodream-lines .autodream-pulse { opacity: 0; stroke: var(--ad-moon); stroke-width: 2; stroke-dasharray: 1.2 23.8; animation: none; }
+        .autodream-star { position: absolute; width: 22px; height: 22px; margin: -11px; display: grid; place-items: center; cursor: default; }
+        .autodream-star::before { content: ""; width: var(--s); height: var(--s); border-radius: 50%; background: var(--ad-ink); transition: transform 120ms var(--ad-ease); }
+        .autodream-star.is-rule::before { width: calc(var(--s) + 7px); height: calc(var(--s) + 7px); border-radius: 0; clip-path: polygon(50% 0, 60% 40%, 100% 50%, 60% 60%, 50% 100%, 40% 60%, 0 50%, 40% 40%); }
+        .autodream-star.is-fresh::before { background: var(--ad-moon); }
+        .autodream-star.is-fresh::after { content: ""; position: absolute; width: var(--s); height: var(--s); border-radius: 50%; border: 1px solid var(--ad-moon); opacity: 0; animation: autodream-ping 1200ms var(--ad-enter) 500ms 2; }
+        .autodream-shoot { position: absolute; left: 68%; top: 8%; width: 90px; height: 1.5px; border-radius: 2px; opacity: 0; rotate: -24deg;
+            background: linear-gradient(90deg, var(--ad-ink), transparent); animation: autodream-shoot 1000ms var(--ad-ease) 900ms 1; }
+        .autodream-moon { position: absolute; left: 80%; top: 46%; width: clamp(64px, 11%, 100px); translate: -50% -50%; overflow: visible; }
+        .autodream-moon > circle { fill: rgb(243 239 228 / .07); }
+        .autodream-moon path { fill: var(--ad-moon); }
+        .autodream-moon g { fill: #0e2233; opacity: .13; }
+        .autodream-zs { position: absolute; left: calc(80% + 3.2rem); top: 30%; display: none; font-size: .8rem; font-weight: 500; color: var(--ad-moon); }
+        .autodream-zs i { position: absolute; font-style: normal; opacity: 0; animation: autodream-z 3.2s linear infinite; }
+        .autodream-zs i:nth-child(2) { animation-delay: 1.06s; }
+        .autodream-zs i:nth-child(3) { animation-delay: 2.12s; }
+        .autodream-hills { position: absolute; left: 0; bottom: -1px; width: 100%; height: 26%; }
+        .autodream-hills path { fill: #0b1b2a; }
+        .autodream-hills path + path { fill: #060d16; }
+        .autodream-starname { position: absolute; translate: -50% calc(-100% - 12px); padding: .2rem .5rem; border: 1px solid var(--ad-line); border-radius: 6px; background: #08111c;
+            color: var(--ad-ink); font-size: .7rem; white-space: nowrap; max-width: 60%; overflow: hidden; text-overflow: ellipsis; pointer-events: none; z-index: 2; }
+        .autodream-starname.is-right { translate: calc(-100% + 14px) calc(-100% - 12px); }
+        .autodream-night-copy { max-width: 44%; }
+        .autodream-night h3 { margin: 0 0 1rem; padding-bottom: .12em; overflow: hidden; font-size: 1.45rem; font-weight: 500; letter-spacing: -.035em; color: var(--ad-ink); }
+        .autodream-night h3 span { display: inline-block; animation: autodream-rise 700ms var(--ad-enter) both; }
+        .autodream-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+        .autodream-actions > * { animation: autodream-up 520ms var(--ad-enter) 350ms both; }
+        .autodream-actions > * + * { animation-delay: 410ms; }
+        .autodream-status { display: inline-block; padding: .25rem .6rem; border: 1px solid var(--ad-line); border-radius: 20px; font-size: .7rem; background: rgb(8 17 28 / .55); }
+        .autodream-status i { font-style: normal; }
+        .autodream-status b { font-weight: inherit; animation: autodream-dot 1.2s linear infinite; }
+        .autodream-status b:nth-child(2) { animation-delay: .2s; }
+        .autodream-status b:nth-child(3) { animation-delay: .4s; }
+        .autodream-night .autodream-dream { padding: .3rem .8rem; font-size: .75rem; font-weight: 500; border-radius: 20px; color: #08111c; background: var(--ad-moon); border: 1px solid var(--ad-moon);
+            transition: transform 150ms var(--ad-ease), background-color 150ms var(--ad-ease); }
+        .autodream-night .autodream-dream:disabled { color: var(--ad-moon); background: transparent; opacity: .5; cursor: default; }
+        .autodream-night .autodream-dream:active:not(:disabled) { transform: translateY(1px) scale(.985); transition-duration: 90ms; }
+        .autodream-night .autodream-refresh { position: absolute; top: .75rem; right: .75rem; display: grid; place-items: center; width: 32px; height: 32px; padding: 0;
+            color: var(--ad-ink); background: rgb(8 17 28 / .55); border: 1px solid var(--ad-line); }
+        .autodream-refresh:focus-visible, .autodream-dream:focus-visible { outline: 2px solid var(--ad-ink); outline-offset: 2px; }
+        @media (hover: hover) and (pointer: fine) {
+            .autodream-star:hover::before { transform: scale(1.7); transition-duration: 150ms; }
+            .autodream-night .autodream-dream:hover:not(:disabled) { transform: translateY(-1px); background: #f9e3ad; }
+            /* The sky answers the pointer: one round of twinkling and a shooting star. */
+            .autodream-night:hover .autodream-star::before { animation: autodream-twinkle 3.2s linear var(--d) 1; }
+            .autodream-night:hover .autodream-shoot { animation: autodream-shoot-again 1000ms var(--ad-ease) 200ms 1; }
+        }
+        /* While a dream runs: the stars twinkle, pulses travel the constellation, the moon breathes. */
+        .autodream-night.is-dreaming .autodream-star::before { animation: autodream-twinkle 3.2s linear var(--d) infinite; }
+        .autodream-night.is-dreaming .autodream-pulse { opacity: .9; animation: autodream-travel 3.2s linear infinite; }
+        .autodream-night.is-dreaming .autodream-moon { animation: autodream-breathe 3.2s linear infinite; }
+        .autodream-night.is-dreaming .autodream-zs { display: block; }
+        .autodream-night.is-dreaming .autodream-shoot { animation: autodream-shoot-loop 3.2s var(--ad-ease) infinite; }
         .autodream-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--color-border); border-bottom: 1px solid var(--color-border); }
         .autodream-metrics > div { padding: 1rem 1.1rem; min-width: 0; }
         .autodream-metrics > div + div { border-left: 1px solid var(--color-border); }
@@ -137,12 +220,35 @@
         .autodream-detail { display: flex; justify-content: space-between; gap: 1rem; margin: .4rem 0; font-size: .75rem; }
         .autodream-detail > :first-child { color: var(--color-text-muted); }
         .autodream-detail > :last-child { text-align: right; overflow-wrap: anywhere; min-width: 0; }
+        .autodream-entry { margin-top: .7rem; font-size: .75rem; }
+        .autodream-entry summary { cursor: pointer; color: var(--color-text-muted); width: fit-content; }
+        .autodream-entry summary:hover { color: var(--color-text); }
+        .autodream-entry ul { margin: .6rem 0 .2rem; padding-left: 1.1rem; display: grid; gap: .4rem; line-height: 1.45; }
+        @keyframes autodream-settle { from { transform: scale(.98); } }
+        @keyframes autodream-draw { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+        @keyframes autodream-rise { from { transform: translateY(110%); } }
+        @keyframes autodream-up { from { opacity: 0; transform: translateY(12px); } }
+        @keyframes autodream-ping { from { opacity: .7; transform: scale(1); } to { opacity: 0; transform: scale(5); } }
+        @keyframes autodream-twinkle { 35% { opacity: .15; } }
+        @keyframes autodream-shoot { 0% { opacity: 0; transform: translateX(60px); } 20% { opacity: .9; } 100% { opacity: 0; transform: translateX(-260px); } }
+        @keyframes autodream-shoot-again { 0% { opacity: 0; transform: translateX(60px); } 20% { opacity: .9; } 100% { opacity: 0; transform: translateX(-260px); } }
+        @keyframes autodream-shoot-loop { 0% { opacity: 0; transform: translateX(60px); } 6% { opacity: .9; } 30%, 100% { opacity: 0; transform: translateX(-260px); } }
+        @keyframes autodream-z { 0% { opacity: 0; transform: translate(0, 0) scale(.7); } 20% { opacity: .9; } 100% { opacity: 0; transform: translate(14px, -34px) scale(1.25); } }
+        @keyframes autodream-travel { from { stroke-dashoffset: 25; } to { stroke-dashoffset: 0; } }
+        @keyframes autodream-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.04); } }
+        @keyframes autodream-dot { 0%, 60%, 100% { opacity: .25; } 30% { opacity: 1; } }
+        @media (prefers-reduced-motion: reduce) {
+            .autodream-journal *, .autodream-journal *::before, .autodream-journal *::after { animation: none !important; transition: none !important; }
+        }
         @media (max-width: 600px) {
             .autodream-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             .autodream-metrics > div:nth-child(3) { border-left: 0; }
             .autodream-metrics > div:nth-child(n+3) { border-top: 1px solid var(--color-border); }
-            .autodream-night-copy { max-width: 75%; }
-            .autodream-sky { right: 0; width: 55%; opacity: .5; }
+            /* On a phone the words stand above the sky instead of inside it. */
+            .autodream-night { min-height: 340px; }
+            .autodream-night-copy { max-width: 82%; }
+            .autodream-sky { top: 40%; }
+            .autodream-zs { display: none !important; }
         }
     </style>
 </body>

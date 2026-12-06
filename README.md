@@ -128,12 +128,23 @@ AutoDream follows the same broad pattern as Claude Code's `MEMORY.md`, but per m
 
 ## Dream Statistics
 
-Open AutoDream's **Config** panel to see the Dream journal: completed dreams,
-estimated input/output tokens, utility-model calls, last duration, latest result,
-raw memories removed, and the last successful memory-file count. The status line says what the next
-dream is waiting for: remaining time, more chats, a disabled plugin, or disabled
-auto-memorize. It follows the settings as you edit them. Use **Refresh** to
-update the panel.
+Open AutoDream's **Config** panel to see the Dream journal. Its night sky is
+drawn from your memory: every durable memory file is a star that keeps its place,
+the ones the last dream wrote or updated are gold, and rule files
+(`.promptinclude.md`) are four-pointed. Point at a star to read its title. The
+moon fills as the wait between dreams passes and is full when a dream may start.
+While a dream runs, the stars twinkle and the panel refreshes itself until the
+dream is done.
+
+Below the sky: dreams completed, memories kept, raw memories tidied away, and how
+long the last dream took, then the cost figures and the last dream's own summary
+under **Read the last entry**. The status line says what the next dream is
+waiting for: remaining time, more chats, a disabled plugin, or disabled
+auto-memorize. It follows the settings as you edit them.
+
+**Dream now** starts a dream without waiting for the hours or the number of
+chats. It still needs at least one chat with new activity, and it costs the same
+model calls as any other dream.
 Project and agent-profile selectors use the same `_memory` scope as the dream
 runner; profiles sharing a memory folder share statistics.
 
@@ -149,8 +160,10 @@ Statistics are stored atomically in `autodream/stats.json`, separate from the
 processing checkpoint and memory files. A statistics-file write failure is logged
 without changing the outcome of a dream. The authenticated, CSRF-protected
 `/api/plugins/autodream/stats` endpoint reads this data without starting a dream
-or opening a vector database. The static night-sky graphic uses the active Agent
-Zero theme and adds no animation, external assets or charting dependency.
+or opening a vector database; `/api/plugins/autodream/dream` is the one behind
+**Dream now**. The sky is plain HTML, CSS and SVG with no external assets or
+libraries. It is night in both themes, moves only on load, under the pointer and
+while a dream runs, and stands still when the system asks for reduced motion.
 
 ## Settings
 

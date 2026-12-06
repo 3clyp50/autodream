@@ -99,6 +99,7 @@ def schedule_auto_dream(
     project_name: str | None,
     agent_profile: str,
     memory_subdir: str,
+    force: bool = False,
 ) -> bool:
     with _RUNNING_LOCK:
         if memory_subdir in _RUNNING_SUBDIRS:
@@ -112,6 +113,7 @@ def schedule_auto_dream(
         project_name=project_name,
         agent_profile=agent_profile,
         memory_subdir=memory_subdir,
+        force=force,
     )
     _TASKS[memory_subdir] = task
     return True
@@ -122,6 +124,7 @@ async def _run_auto_dream(
     project_name: str | None,
     agent_profile: str,
     memory_subdir: str,
+    force: bool = False,
 ) -> None:
     background_context: AgentContext | None = None
     run_stats: dict[str, Any] | None = None
@@ -133,12 +136,13 @@ async def _run_auto_dream(
             return
 
         state = load_auto_dream_state(memory_subdir)
-        if hours_until_due(state, get_setting(config, "min_hours")) > 0:
+        # A dream asked for by the user skips the waits, but still needs a chat to learn from.
+        if not force and hours_until_due(state, get_setting(config, "min_hours")) > 0:
             return
         recent_sessions = await asyncio.to_thread(
             load_recent_sessions, memory_subdir, sessions_since(state)
         )
-        if len(recent_sessions) < max(1, get_setting(config, "min_sessions")):
+        if len(recent_sessions) < max(1, 0 if force else get_setting(config, "min_sessions")):
             return
 
         # The attempt, successful or not, restarts the wait between dreams.

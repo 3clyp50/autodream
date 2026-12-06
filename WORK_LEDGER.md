@@ -153,3 +153,19 @@ first prompt is now the user's own first message, and the search looks past
 durable sections and memories the dream already holds. Replayed on the
 maintainer's store, the newest 8 chats now find 12 related memories. Chats
 saved before the seed turn was marked can still report `Hello!`.
+
+## Dream journal redesign (6 December 2026)
+
+| Item | Status | Decision |
+| --- | --- | --- |
+| Sky from real data | Complete | One star per durable memory file, placed from its file name so it keeps its place; gold for files the last dream wrote, four-pointed for rule files; nearest stars are joined into constellations; hover shows the title. |
+| Moon | Complete | Its phase is the share of `min_hours` already waited; full when a dream may start. |
+| Motion | Complete | One entrance on load (title rises, sky settles, lines draw, numbers count up), a hover answer (one twinkle round, a shooting star), and a loop only while a dream runs. Transform and opacity only, no bounce, still under reduced motion. |
+| Night ground | Complete | The header keeps its own night colours in both themes; the first version on theme greys read as dots on a panel. |
+| Dream now | Complete | New endpoint that skips both waits but still needs one chat with new activity. The panel polls every 4 seconds while a dream runs. |
+| Figures | Complete | Headline figures are dreams, memories kept, tidied away and last duration; tokens and calls moved to the detail rows; the last dream's summary is behind a native disclosure. |
+
+Checked in the live settings modal at 1305 px (dark and light) and 390 px, with
+the dreaming state forced in the page. Not exercised live: a Dream now click that
+actually starts a dream (no chat was pending) and the panel following a real
+dream to its end.

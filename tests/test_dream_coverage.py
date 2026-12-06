@@ -30,13 +30,13 @@ VECTOR_CAP = dream.MAX_DREAM_BATCHES * dream.MAX_RECENT_VECTOR_MEMORIES
 
 async def check_coverage(
     session_count, vector_count, failure=None, stats_write_error=False, min_sessions=1, attempted=False,
-    review=0,
+    review=0, force=False,
 ):
     with TemporaryDirectory() as directory, ExitStack() as stack:
         root = Path(directory)
         now = datetime.now(timezone.utc)
         previous = now - timedelta(days=1)
-        runs = session_count >= min_sessions and not attempted
+        runs = session_count >= (1 if force else min_sessions) and (force or not attempted)
         failed = failure not in (None, "review")
         expected_sessions = [str(i) for i in range(session_count)][-SESSION_CAP:]
         expected_vectors = [str(i) for i in range(vector_count)][-VECTOR_CAP:]
@@ -135,7 +135,7 @@ async def check_coverage(
         context.return_value.agent0.call_utility_model.side_effect = model
         dream._RUNNING_SUBDIRS.add("default")
         dream._TASKS["default"] = Mock()
-        await dream._run_auto_dream("source", None, "", "default")
+        await dream._run_auto_dream("source", None, "", "default", force=force)
         stats = dream.load_dream_stats("default")
         calls = context.return_value.agent0.call_utility_model.call_count
         if runs and not stats_write_error:
@@ -394,6 +394,8 @@ async def main():
 
     await check_coverage(2, 0, min_sessions=3)
     await check_coverage(3, 0, attempted=True)
+    await check_coverage(1, 0, min_sessions=3, attempted=True, force=True)
+    await check_coverage(0, 0, force=True)
     check_gates()
     print("PASS both gates must pass, attempts back off, and defaults match default_config.yaml")
 
