@@ -9,11 +9,6 @@
         <template x-if="config">
             <div>
                 <div class="section-title">AutoDream</div>
-                <div class="section-description">
-                    Reflective durable-memory maintenance built on top of the builtin <code>_memory</code> plugin.
-                    AutoDream writes scoped <code>MEMORY.md</code> indexes and durable markdown memories, then syncs
-                    those files back into vector recall.
-                </div>
 
                 <template x-if="$store.autodreamStats">
                     <section class="autodream-journal" aria-label="Dream statistics"
@@ -37,7 +32,6 @@
                                 <path d="M13 145c87-20 175-8 277-16" stroke="currentColor" opacity=".08"/>
                             </svg>
                             <div class="autodream-night-copy">
-                                <span class="autodream-eyebrow">AFTER THE CONVERSATION</span>
                                 <h3>Dream journal</h3>
                                 <span class="autodream-status" role="status" x-text="dreamStats.status"></span>
                             </div>
@@ -58,38 +52,15 @@
                             <div class="autodream-detail"><span>Memory scope</span><code x-text="dreamStats.data?.memory_scope || '—'"></code></div>
                             <div class="autodream-detail"><span>Input / output tokens</span><span x-text="`${dreamStats.number(dreamStats.stats.input_tokens)} / ${dreamStats.number(dreamStats.stats.output_tokens)}`"></span></div>
                             <div class="autodream-detail"><span>Memory files / failed dreams</span><span x-text="`${dreamStats.data?.memory_file_count ?? '—'} / ${dreamStats.number(dreamStats.stats.failed_dreams)}`"></span></div>
-                            <p class="autodream-note" x-show="dreamStats.data">
-                                <span x-text="dreamStats.stats.tracking_since ? `Tracking since ${dreamStats.date(dreamStats.stats.tracking_since)}.` : 'Totals start with your next dream; earlier runs are not counted.'"></span>
-                                Token and call totals include failed attempts. Tokens estimate prompt and response text, excluding embeddings, hidden reasoning and provider retries.
-                                Profiles sharing a memory scope share these statistics.
-                            </p>
                         </div>
                     </section>
                 </template>
 
                 <div class="field">
                     <div class="field-label">
-                        <div class="field-title">Enabled</div>
-                        <div class="field-description">
-                            Allow AutoDream to run after top-level chats when its time or session thresholds are met.
-                            Requires the builtin <code>_memory</code> plugin and auto-memorize to be enabled.
-                        </div>
-                    </div>
-                    <div class="field-control">
-                        <label class="toggle">
-                            <input type="checkbox" x-model="config.enabled" />
-                            <span class="toggler"></span>
-                        </label>
-                    </div>
-                </div>
-
-                <div class="field">
-                    <div class="field-label">
                         <div class="field-title">Minimum Hours</div>
                         <div class="field-description">
-                            AutoDream may run once this many hours have passed since the last dream and new session
-                            activity exists. Use fractional values (for example 0.05) for quick testing. Set to 0 to rely
-                            only on the session threshold below.
+                            Dream once this many hours have passed. 0 turns this off.
                         </div>
                     </div>
                     <div class="field-control">
@@ -101,11 +72,11 @@
                     <div class="field-label">
                         <div class="field-title">Minimum Sessions</div>
                         <div class="field-description">
-                            AutoDream may also run earlier once this many sessions have accumulated since the last dream.
+                            Dream sooner after this many new sessions. 0 turns this off.
                         </div>
                     </div>
                     <div class="field-control">
-                        <input type="number" x-model.number="config.min_sessions" min="1" />
+                        <input type="number" x-model.number="config.min_sessions" min="0" />
                     </div>
                 </div>
 
@@ -113,8 +84,7 @@
                     <div class="field-label">
                         <div class="field-title">Index Line Limit</div>
                         <div class="field-description">
-                            Maximum line count for the generated <code>MEMORY.md</code> index. The index remains a compact
-                            directory of durable memories rather than a dump of their content.
+                            Maximum lines in the <code>MEMORY.md</code> index.
                         </div>
                     </div>
                     <div class="field-control">
@@ -126,7 +96,7 @@
                     <div class="field-label">
                         <div class="field-title">Consolidate Every N Dreams</div>
                         <div class="field-description">
-                            Run a specialized "Clean & Consolidate" pass to explicitly merge overlapping files and prune redundant memories every N dreams. Set to 1 to run every time, or 0 to disable.
+                            Merge overlapping memories every N dreams. 0 turns this off.
                         </div>
                     </div>
                     <div class="field-control">
@@ -141,8 +111,7 @@
         .autodream-night { position: relative; isolation: isolate; padding: 1.4rem 1.4rem 1.2rem; background: var(--color-panel); min-height: 166px; }
         .autodream-sky { position: absolute; right: 1rem; top: 0; height: 100%; width: 52%; color: var(--color-text); z-index: -1; }
         .autodream-night-copy { max-width: 65%; }
-        .autodream-eyebrow { font-size: .62rem; font-weight: 500; letter-spacing: .14em; color: var(--color-text-muted); }
-        .autodream-night h3 { margin: .55rem 0 1rem; font-size: 1.45rem; font-weight: 500; letter-spacing: -.035em; color: var(--color-text); }
+        .autodream-night h3 { margin: 0 0 1rem; font-size: 1.45rem; font-weight: 500; letter-spacing: -.035em; color: var(--color-text); }
         .autodream-status { display: inline-block; padding: .25rem .55rem; border: 1px solid var(--color-border); border-radius: 20px; font-size: .7rem; background: var(--color-background); }
         .autodream-refresh { position: absolute; top: .75rem; right: .75rem; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; background: var(--color-panel); }
         .autodream-refresh:focus-visible { outline: 2px solid var(--color-text); outline-offset: 3px; }
@@ -155,7 +124,6 @@
         .autodream-detail { display: flex; justify-content: space-between; gap: 1rem; margin: .4rem 0; font-size: .75rem; }
         .autodream-detail > :first-child { color: var(--color-text-muted); }
         .autodream-detail > :last-child { text-align: right; overflow-wrap: anywhere; min-width: 0; }
-        .autodream-note { color: var(--color-text-muted); font-size: .68rem; line-height: 1.6; margin: .9rem 0 .1rem; }
         @media (max-width: 600px) {
             .autodream-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             .autodream-metrics > div:nth-child(3) { border-left: 0; }

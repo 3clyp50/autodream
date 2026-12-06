@@ -107,7 +107,11 @@ Zero theme and adds no animation, external assets or charting dependency.
 
 ## Settings
 
-AutoDream is on by default. Tune its settings:
+AutoDream is on by default. Turn it off like any other plugin, globally or per
+project/agent profile, with the plugin's **Enabled** switch. Dreams also need
+`_memory` auto-memorize. A legacy `enabled` key in saved settings is ignored.
+
+Tune its settings:
 
 - `min_hours`
 - `min_sessions`

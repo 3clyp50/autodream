@@ -113,8 +113,6 @@ async def _run_auto_dream(
         memory_config = get_memory_plugin_config(project_name, agent_profile)
         if not memory_config.get("memory_memorize_enabled", True):
             return
-        if not config.get("enabled"):
-            return
 
         run_started_at = datetime.now(timezone.utc)
         state = load_auto_dream_state(memory_subdir)

@@ -32,7 +32,7 @@ async def check_coverage(session_count, vector_count, failure=None, stats_write_
         stack.enter_context(patch.object(dream.files, "get_abs_path", side_effect=lambda p: str(root / p)))
         stack.enter_context(patch.object(History, "_get_max_embeds", return_value=0))
         stack.enter_context(patch.object(dream, "get_autodream_config", return_value={
-            "enabled": True, "min_sessions": 1, "consolidate_every_n_dreams": 1,
+            "min_sessions": 1, "consolidate_every_n_dreams": 1,
         }))
         stack.enter_context(patch.object(dream, "get_memory_plugin_config", return_value={}))
         stack.enter_context(patch.object(dream, "initialize_agent"))

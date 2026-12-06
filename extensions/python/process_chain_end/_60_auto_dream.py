@@ -16,11 +16,8 @@ class AutoDream(Extension):
         if self.agent.context.type == AgentContextType.BACKGROUND:
             return
 
-        config = plugins.get_plugin_config("autodream", self.agent) or {}
         memory_config = plugins.get_plugin_config("_memory", self.agent) or {}
         if not memory_config.get("memory_memorize_enabled", True):
-            return
-        if not config.get("enabled"):
             return
 
         if self.agent.config.profile:
