@@ -60,7 +60,8 @@ async def check_coverage(
         dream.save_auto_dream_state("default", initial_state)
         for i in range(session_count):
             history = History(agent=None)
-            history.add_message(False, f"session-{i}")
+            history.add_message(False, {"user_message": "Hello!"}).metadata["initial_seed"] = True
+            history.add_message(False, {"user_message": f"session-{i}"})
             path = root / "usr/chats" / str(i) / "chat.json"
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps({
@@ -98,6 +99,8 @@ async def check_coverage(
         async def model(system, message, **kwargs):
             nonlocal during_run
             if system == "memory.memories_query.sys.md":
+                # The seeded greeting is never taken for the user's first prompt.
+                assert message["message"].startswith("session-")
                 query_sessions.append(message["message"])
                 return message["message"]
             if system == "autodream.consolidate.sys.md":
@@ -313,6 +316,20 @@ def check_review():
     assert "".join(s.split("\n\n", 1)[1] for s in sections[2:]).count("A sentence") == 80
 
 
+async def check_related():
+    """Related search looks past durable sections and memories the dream already has."""
+    hit = lambda key, **extra: Document(page_content=key, metadata={"id": key, **extra})
+    db = Mock()
+    db.search_similarity_threshold = AsyncMock(return_value=[
+        *(hit(f"durable-{i}", autodream_source=True) for i in range(6)), hit("seen"),
+        *(hit(f"raw-{i}") for i in range(6)),
+    ])
+    with patch.object(Memory, "get_by_subdir", new=AsyncMock(return_value=db)):
+        found = await dream.load_related_vector_memories("default", ["query"], {"seen"})
+    assert [item["id"] for item in found] == [f"raw-{i}" for i in range(dream.RELATED_VECTOR_PER_QUERY)]
+    assert db.search_similarity_threshold.await_args.kwargs["limit"] > dream.RELATED_VECTOR_PER_QUERY
+
+
 async def check_index():
     """Durable files are indexed by section, and a failed file cannot be indexed twice on retry."""
     with TemporaryDirectory() as directory, patch.object(dream, "get_autodream_root", return_value=directory):
@@ -372,6 +389,7 @@ async def main():
     await check_coverage(1, 0, review=5)
     check_review()
     await check_index()
+    await check_related()
     print("PASS superseded and reviewed memories are archived then removed; files are indexed by section")
 
     await check_coverage(2, 0, min_sessions=3)

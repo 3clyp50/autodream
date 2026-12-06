@@ -142,3 +142,14 @@ averaging about 8,000 tokens of input per review; re-indexing 22 files into 75
 sections took under 2 seconds of embedding time. The review window is in time
 order, so duplicates saved far apart are not compared with each other. The
 review call itself has not run against a real model yet.
+
+## Related-memory search (6 December 2026)
+
+The first real dream on 1.2.0 found no related memories in any batch. Two causes:
+the "first prompt" of a chat was the framework's seeded `Hello!` turn, so search
+queries were built from a greeting, and since section indexing the top results
+of a search are mostly AutoDream's own entries, which were then discarded. The
+first prompt is now the user's own first message, and the search looks past
+durable sections and memories the dream already holds. Replayed on the
+maintainer's store, the newest 8 chats now find 12 related memories. Chats
+saved before the seed turn was marked can still report `Hello!`.

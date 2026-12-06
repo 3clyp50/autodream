@@ -967,12 +967,16 @@ async def load_related_vector_memories(
     seen_ids = set(existing_memory_ids or [])
 
     for query in queries:
+        # Durable sections and already supplied memories rank high, so look past them.
         docs = await db.search_similarity_threshold(
             query=query,
-            limit=RELATED_VECTOR_PER_QUERY,
+            limit=RELATED_VECTOR_PER_QUERY * 8,
             threshold=RELATED_VECTOR_THRESHOLD,
         )
+        found = 0
         for doc in docs:
+            if found >= RELATED_VECTOR_PER_QUERY:
+                break
             metadata = doc.metadata or {}
             if metadata.get("autodream_source") or metadata.get("knowledge_source"):
                 continue
@@ -982,6 +986,7 @@ async def load_related_vector_memories(
                 continue
 
             seen_ids.add(doc_id)
+            found += 1
             related.append(
                 {
                     "id": doc_id,
@@ -1096,10 +1101,14 @@ def load_recent_sessions(
             hist = deserialize_history(history_json, agent=None)
             outputs = hist.output()
             
+            # Chats open with a seeded "Hello!" turn; the first prompt is the user's own.
             first_prompt = ""
             for out in outputs:
-                if not out["ai"]:
-                    first_prompt = str(out.get("content", ""))
+                if not out["ai"] and not (out.get("metadata") or {}).get("initial_seed"):
+                    content = out.get("content", "")
+                    if isinstance(content, dict):
+                        content = content.get("user_message", content)
+                    first_prompt = str(content)
                     break
             
             transcript = truncate_for_prompt(
