@@ -33,7 +33,7 @@
                             </svg>
                             <div class="autodream-night-copy">
                                 <h3>Dream journal</h3>
-                                <span class="autodream-status" role="status" x-text="dreamStats.status"></span>
+                                <span class="autodream-status" role="status" x-text="dreamStats.status(config, $store.pluginToggle?.status)"></span>
                             </div>
                             <button type="button" class="button autodream-refresh" title="Refresh dream statistics"
                                 aria-label="Refresh dream statistics" :disabled="dreamStats.loading"
@@ -48,7 +48,7 @@
                             <div><span>Last duration</span><strong x-text="dreamStats.duration(dreamStats.last.duration_seconds)"></strong></div>
                         </div>
                         <div class="autodream-details">
-                            <div class="autodream-detail"><span>Last dream</span><span x-text="dreamStats.data ? dreamStats.date(dreamStats.last.finished_at || dreamStats.data.last_dream_at) : '—'"></span></div>
+                            <div class="autodream-detail"><span>Last dream</span><span x-text="dreamStats.lastDream"></span></div>
                             <div class="autodream-detail"><span>Memory scope</span><code x-text="dreamStats.data?.memory_scope || '—'"></code></div>
                             <div class="autodream-detail"><span>Input / output tokens</span><span x-text="`${dreamStats.number(dreamStats.stats.input_tokens)} / ${dreamStats.number(dreamStats.stats.output_tokens)}`"></span></div>
                             <div class="autodream-detail"><span>Memory files / failed dreams</span><span x-text="`${dreamStats.data?.memory_file_count ?? '—'} / ${dreamStats.number(dreamStats.stats.failed_dreams)}`"></span></div>
@@ -60,7 +60,7 @@
                     <div class="field-label">
                         <div class="field-title">Minimum Hours</div>
                         <div class="field-description">
-                            Dream once this many hours have passed. 0 turns this off.
+                            Wait at least this long between dreams.
                         </div>
                     </div>
                     <div class="field-control">
@@ -70,9 +70,9 @@
 
                 <div class="field">
                     <div class="field-label">
-                        <div class="field-title">Minimum Sessions</div>
+                        <div class="field-title">Minimum Chats</div>
                         <div class="field-description">
-                            Dream sooner after this many new sessions. 0 turns this off.
+                            Wait until this many chats have new activity.
                         </div>
                     </div>
                     <div class="field-control">

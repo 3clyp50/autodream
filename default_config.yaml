@@ -1,5 +1,5 @@
-# Hours since last dream (float; fractional values OK for testing). Use 0 for session-only gating.
-min_hours: 2
-min_sessions: 2
+# A dream starts once both are met: hours since the last dream, and chats with new activity.
+min_hours: 24
+min_sessions: 3
 line_limit: 120
 consolidate_every_n_dreams: 2

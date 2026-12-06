@@ -12,22 +12,33 @@ AutoDream gives the agent a sleep cycle. It periodically reviews recent sessions
 - `AutoDream` owns the reflective pass, prompt contract, durable markdown files, `MEMORY.md` generation, and dream changelog.
 - AutoDream keeps its code and settings under `usr/plugins/autodream/`, but stores durable memory inside each `_memory` scope so project-isolated memory continues to work as expected.
 
+## When a Dream Starts
+
+After a reply in a top-level chat, AutoDream starts a dream once both are true:
+
+- at least `min_hours` have passed since the last dream attempt, and
+- at least `min_sessions` chats have new activity (always at least one).
+
+The defaults are 24 hours and 3 chats. A failed dream also restarts the wait, so
+a failing model is retried after `min_hours`, not after every reply. The check on
+each reply reads only the small state file and the chats already loaded in
+memory; chat files are read only when a dream actually starts.
+
 ## Dream Coverage
 
-Each dream reviews all pending sessions and recent vector memories in batches of
-up to 8 sessions and 16 vector memories. Semantic searches use the sessions in
-that same batch. Durable files and the index are refreshed between batches;
-consolidation runs once after the learning batches.
+A dream covers the newest activity since the last one: up to 24 chats and 48
+vector memories, in batches of up to 8 chats and 16 vector memories. Older
+pending activity is passed over, so a long backlog (for example on first use)
+costs one bounded dream instead of model calls for every old chat. Semantic
+searches use the chats in that same batch. Durable files and the index are
+refreshed between batches; consolidation runs once after the learning batches.
 
-The checkpoint advances to the run's start time only after every batch and vector
-sync succeed, so activity during a dream remains eligible for the next run. A
-failed run, including invalid learning or consolidation output, keeps its previous
-checkpoint and may replay already applied batches.
-Vector memories from the checkpoint's second are replayed because their timestamps
-have only second precision. Existing time/session trigger settings still apply.
-
-This prevents future coverage gaps; it cannot identify sessions already skipped
-by earlier versions.
+Progress is saved after every batch: chats from finished batches are not replayed
+when a later batch, consolidation, or vector sync fails. Chats active during a
+dream stay eligible for the next one. Vector memories are selected from the last
+successful dream, so a retry may show the same fragments again; those from the
+checkpoint's second are replayed because their timestamps have only second
+precision.
 
 ## Safe Memory Updates
 
@@ -86,7 +97,10 @@ AutoDream follows the same broad pattern as Claude Code's `MEMORY.md`, but per m
 
 Open AutoDream's **Config** panel to see the Dream journal: completed dreams,
 estimated input/output tokens, utility-model calls, last duration, latest result,
-and the last successful memory-file count. Use **Refresh** to update the panel.
+and the last successful memory-file count. The status line says what the next
+dream is waiting for: remaining time, more chats, a disabled plugin, or disabled
+auto-memorize. It follows the settings as you edit them. Use **Refresh** to
+update the panel.
 Project and agent-profile selectors use the same `_memory` scope as the dream
 runner; profiles sharing a memory folder share statistics.
 
@@ -113,10 +127,13 @@ project/agent profile, with the plugin's **Enabled** switch. Dreams also need
 
 Tune its settings:
 
-- `min_hours`
-- `min_sessions`
-- `line_limit`
-- `consolidate_every_n_dreams`
+- `min_hours`: hours to wait between dreams (default 24)
+- `min_sessions`: chats with new activity needed for a dream (default 3)
+- `line_limit`: maximum lines in the `MEMORY.md` index (default 120)
+- `consolidate_every_n_dreams`: merge overlapping memories every N dreams
+  (default 2, 0 turns it off)
+
+Set both waits to 0 to dream after every reply, which is useful for testing.
 
 ## Verification
 
@@ -129,7 +146,8 @@ PYTHONPATH=. python usr/plugins/autodream/tests/test_dream_stats.py
 ```
 
 These checks use isolated temporary files and mocked model/database calls. They
-cover batching, checkpoint failures, complete-file input, plan validation,
-provenance, archives, and interrupted writes; they do not measure answer quality.
+cover the trigger gates, bounded batching, per-batch progress, checkpoint
+failures, complete-file input, plan validation, provenance, archives, and
+interrupted writes; they do not measure answer quality.
 Implementation progress and remaining follow-ups are recorded in
 [WORK_LEDGER.md](WORK_LEDGER.md).

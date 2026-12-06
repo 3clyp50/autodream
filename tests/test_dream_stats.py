@@ -37,7 +37,10 @@ async def main():
             with patch.object(api, "auto_dream", dream), patch.object(dream, "get_memory_plugin_config", return_value={}):
                 handler = api.Stats(None, None)
                 assert handler.requires_auth() and handler.requires_csrf()
-                assert (await handler.process({}, None))["stats"] == totals
+                default = await handler.process({}, None)
+                assert default["stats"] == totals
+                assert default["pending_sessions"] == 0 and default["memorize_enabled"] is True
+                assert default["last_attempt_at"] == "2026-09-01T12:00:00+00:00"
                 scoped = await handler.process({"project_name": "other", "agent_profile": "agent0"}, None)
                 assert scoped["memory_scope"] == "projects/other" and scoped["stats"] == {}
                 with patch.object(dream, "get_memory_plugin_config", return_value={"project_memory_isolation": False}):

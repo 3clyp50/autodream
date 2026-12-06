@@ -2,7 +2,7 @@ from agent import AgentContextType
 from helpers import persist_chat, plugins
 from helpers.extension import Extension
 
-from usr.plugins.autodream.helpers.auto_dream import schedule_auto_dream
+from usr.plugins.autodream.helpers.auto_dream import dream_is_due, schedule_auto_dream
 from plugins._memory.helpers.memory import get_agent_memory_subdir
 
 
@@ -20,14 +20,17 @@ class AutoDream(Extension):
         if not memory_config.get("memory_memorize_enabled", True):
             return
 
-        if self.agent.config.profile:
-            self.agent.context.set_data("agent_profile", self.agent.config.profile)
+        project_name = self.agent.context.get_data("project")
+        agent_profile = self.agent.config.profile
+        memory_subdir = get_agent_memory_subdir(self.agent)
+        if not dream_is_due(memory_subdir, project_name, agent_profile):
+            return
 
         persist_chat.save_tmp_chat(self.agent.context)
 
         schedule_auto_dream(
             context_id=self.agent.context.id,
-            project_name=self.agent.context.get_data("project"),
-            agent_profile=self.agent.config.profile,
-            memory_subdir=get_agent_memory_subdir(self.agent),
+            project_name=project_name,
+            agent_profile=agent_profile,
+            memory_subdir=memory_subdir,
         )

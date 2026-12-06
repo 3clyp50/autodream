@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
@@ -32,6 +33,15 @@ AUTO_DREAM_STATE_FILE = "state.json"
 AUTO_DREAM_LOG_FILE = ".dream-log.md"
 AUTO_DREAM_VECTOR_STATE_FILE = "vector_state.json"
 
+# Fallbacks for settings a saved config omits; kept equal to default_config.yaml.
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "min_hours": 24.0,
+    "min_sessions": 3,
+    "line_limit": 120,
+    "consolidate_every_n_dreams": 2,
+}
+
+MAX_DREAM_BATCHES = 3
 MAX_RECENT_SESSIONS = 8
 MAX_SESSION_CHARS = 4000
 MAX_EXISTING_MEMORY_FILES = 24
@@ -114,18 +124,28 @@ async def _run_auto_dream(
         if not memory_config.get("memory_memorize_enabled", True):
             return
 
-        run_started_at = datetime.now(timezone.utc)
         state = load_auto_dream_state(memory_subdir)
-        last_dream_at = parse_iso_datetime(state.get("last_dream_at"))
-        recent_sessions = load_recent_sessions(memory_subdir, last_dream_at)
-
-        if not should_run_auto_dream(
-            last_dream_at=last_dream_at,
-            recent_session_count=len(recent_sessions),
-            min_hours=coerce_min_hours(config.get("min_hours")),
-            min_sessions=coerce_min_sessions(config.get("min_sessions")),
-        ):
+        if hours_until_due(state, get_setting(config, "min_hours")) > 0:
             return
+        recent_sessions = await asyncio.to_thread(
+            load_recent_sessions, memory_subdir, sessions_since(state)
+        )
+        if len(recent_sessions) < max(1, get_setting(config, "min_sessions")):
+            return
+
+        # The attempt, successful or not, restarts the wait between dreams.
+        run_started_at = datetime.now(timezone.utc)
+        state["last_attempt_at"] = run_started_at.isoformat()
+        save_auto_dream_state(memory_subdir, state)
+
+        # A dream covers the newest activity only; older pending items are passed over.
+        skipped_sessions = max(0, len(recent_sessions) - MAX_DREAM_BATCHES * MAX_RECENT_SESSIONS)
+        recent_sessions = recent_sessions[skipped_sessions:]
+        if skipped_sessions:
+            PrintStyle.hint(
+                f"AutoDream skipped {skipped_sessions} older sessions for '{memory_subdir}'."
+            )
+        line_limit = get_setting(config, "line_limit") or DEFAULT_SETTINGS["line_limit"]
 
         started = time.monotonic()
         run_stats = {
@@ -161,10 +181,12 @@ async def _run_auto_dream(
             run_stats["output_tokens"] += tokens.approximate_tokens(response or "")
             return response
 
-        recent_vector_memories = await load_recent_vector_memories(
-            memory_subdir=memory_subdir,
-            last_dream_at=last_dream_at,
-        )
+        recent_vector_memories = (
+            await load_recent_vector_memories(
+                memory_subdir=memory_subdir,
+                last_dream_at=parse_iso_datetime(state.get("last_dream_at")),
+            )
+        )[-MAX_DREAM_BATCHES * MAX_RECENT_VECTOR_MEMORIES :]
         memory_scope = describe_memory_scope(memory_subdir)
         orphan_candidates = find_orphan_candidates(memory_subdir)
         results = []
@@ -222,7 +244,7 @@ async def _run_auto_dream(
             system = agent.read_prompt("autodream.sys.md")
             message = agent.read_prompt(
                 "autodream.msg.md",
-                line_limit=int(config.get("line_limit", 120) or 120),
+                line_limit=line_limit,
                 memory_scope=json.dumps(memory_scope, ensure_ascii=False, indent=2),
                 current_index=current_index or "_No existing index_",
                 existing_memories=existing_memories,
@@ -278,7 +300,7 @@ async def _run_auto_dream(
                     for item in [*vector_batch, *related_vector_memories]
                     if item.get("id")
                 },
-                line_limit=int(config.get("line_limit", 120) or 120),
+                line_limit=line_limit,
                 run_metadata={
                     "memory_scope": memory_scope,
                     "orphan_candidates": orphan_candidates,
@@ -291,6 +313,10 @@ async def _run_auto_dream(
 
             results.append(result)
             related_vector_count += len(related_vector_memories)
+            # Keep finished sessions finished if a later batch fails.
+            if session_batch:
+                state["sessions_through"] = serialize_datetime(session_batch[-1].last_message_at)
+                save_auto_dream_state(memory_subdir, state)
 
         result = {
             "summary": " | ".join(item["summary"] for item in results),
@@ -305,8 +331,8 @@ async def _run_auto_dream(
         # Phase 2: Consolidate / Clean
         # Run periodically to prune redundancies and explicitly merge overlapping memories
         dreams_since_consolidation = int(state.get("dreams_since_consolidation", 0)) + 1
-        consolidate_every = coerce_consolidate_every(config.get("consolidate_every_n_dreams"))
-        
+        consolidate_every = get_setting(config, "consolidate_every_n_dreams")
+
         consolidate_result = None
         if consolidate_every > 0 and dreams_since_consolidation >= consolidate_every:
             dreams_since_consolidation = 0
@@ -331,7 +357,7 @@ async def _run_auto_dream(
                         memory_subdir=memory_subdir,
                         plan=plan_consolidate,
                         existing_files=existing_files_for_consolidation,
-                        line_limit=int(config.get("line_limit", 120) or 120),
+                        line_limit=line_limit,
                         run_metadata={
                             "memory_scope": memory_scope,
                             "phase": "consolidation"
@@ -351,6 +377,7 @@ async def _run_auto_dream(
         save_auto_dream_state(
             memory_subdir,
             {
+                **state,
                 "schema_version": 2,
                 "last_dream_at": run_started_at.isoformat(),
                 "last_status": "updated" if changed else "noop",
@@ -718,7 +745,8 @@ async def load_recent_vector_memories(
             }
         )
 
-    recent.sort(key=lambda item: item.get("timestamp", ""), reverse=True)
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    recent.sort(key=lambda item: parse_memory_timestamp(item["timestamp"]) or oldest)
     return recent
 
 
@@ -771,53 +799,54 @@ async def load_related_vector_memories(
     return related
 
 
-def coerce_consolidate_every(raw: Any) -> int:
-    if raw is None:
-        return 3
+def get_setting(config: dict[str, Any], key: str) -> Any:
+    default = DEFAULT_SETTINGS[key]
     try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        return 3
-    return max(0, value)
+        return max(type(default)(0), type(default)(config[key]))
+    except (KeyError, TypeError, ValueError):
+        return default
 
 
-def coerce_min_hours(raw: Any) -> float:
-    if raw is None:
-        return 8.0
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        return 8.0
-    return max(0.0, value)
+def hours_until_due(state: dict[str, Any], min_hours: float) -> float:
+    last = parse_iso_datetime(state.get("last_attempt_at") or state.get("last_dream_at"))
+    if last is None:
+        return 0.0
+    elapsed = (datetime.now(timezone.utc) - last).total_seconds() / 3600
+    return max(0.0, min_hours - elapsed)
 
 
-def coerce_min_sessions(raw: Any) -> int:
-    if raw is None:
-        return 3
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        return 3
-    return max(0, value)
+def sessions_since(state: dict[str, Any]) -> datetime | None:
+    return parse_iso_datetime(state.get("sessions_through") or state.get("last_dream_at"))
 
 
-def should_run_auto_dream(
-    last_dream_at: datetime | None,
-    recent_session_count: int,
-    min_hours: float,
-    min_sessions: int,
-) -> bool:
-    if recent_session_count <= 0:
+def count_pending_sessions(memory_subdir: str, state: dict[str, Any]) -> int:
+    """Count chats with new activity from the loaded contexts, without reading chat files."""
+    from plugins._memory.helpers.memory import get_context_memory_subdir
+
+    since = sessions_since(state)
+    count = 0
+    for context in AgentContext.all():
+        if context.type != AgentContextType.USER:
+            continue
+        last_message_at = parse_iso_datetime(context.last_message)
+        if last_message_at is None or (since and last_message_at <= since):
+            continue
+        if get_context_memory_subdir(context) == memory_subdir:
+            count += 1
+    return count
+
+
+def dream_is_due(memory_subdir: str, project_name: str | None, agent_profile: str) -> bool:
+    """Cheap gate for every reply: wait time first, then chats with new activity."""
+    if memory_subdir in _RUNNING_SUBDIRS:
         return False
-    if last_dream_at is None:
-        return True
-
-    hours_since = (datetime.now(timezone.utc) - last_dream_at).total_seconds() / 3600
-    if min_sessions > 0 and recent_session_count >= min_sessions:
-        return True
-    if min_hours > 0 and hours_since >= min_hours:
-        return True
-    return False
+    config = get_autodream_config(project_name, agent_profile)
+    state = load_auto_dream_state(memory_subdir)
+    if hours_until_due(state, get_setting(config, "min_hours")) > 0:
+        return False
+    return count_pending_sessions(memory_subdir, state) >= max(
+        1, get_setting(config, "min_sessions")
+    )
 
 
 def load_recent_sessions(
@@ -837,7 +866,9 @@ def load_recent_sessions(
 
             context_data = payload.get("data", {}) or {}
             project_name = context_data.get("project")
-            agent_profile = str(context_data.get("agent_profile", "") or "")
+            agent_profile = str(
+                payload.get("agent_profile") or context_data.get("agent_profile") or ""
+            )
             if (
                 resolve_memory_subdir(
                     project_name=project_name,

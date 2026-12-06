@@ -18,5 +18,10 @@ class Stats(ApiHandler):
             "running": memory_subdir in auto_dream._RUNNING_SUBDIRS,
             "stats": auto_dream.load_dream_stats(memory_subdir),
             "last_dream_at": state.get("last_dream_at"),
+            "last_attempt_at": state.get("last_attempt_at") or state.get("last_dream_at"),
+            "pending_sessions": auto_dream.count_pending_sessions(memory_subdir, state),
+            "memorize_enabled": bool(
+                auto_dream.get_memory_plugin_config(**scope).get("memory_memorize_enabled", True)
+            ),
             "memory_file_count": state.get("memory_file_count"),
         }

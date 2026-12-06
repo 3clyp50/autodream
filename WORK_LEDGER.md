@@ -92,3 +92,26 @@ errors must not alter dream checkpoint or memory behavior.
   came from browser-only response fixtures, not persisted statistics.
 - Version bumped to `1.0.7`; commit and push to `main` authorized by the user.
   No new dependencies or benchmark infrastructure.
+
+## Settings cleanup, trigger policy and bounded dreams (6 December 2026)
+
+Evidence from the maintainer's instance: 389 chats were pending in the default
+scope behind a March checkpoint, a September run applied six batches without
+advancing it, and every reply re-read all 470 chat files (1.45 s) before
+checking the thresholds.
+
+| Item | Status | Decision |
+| --- | --- | --- |
+| Duplicate Enabled setting | Complete | Removed; the framework plugin switch is the only one. A legacy `enabled` key is ignored. |
+| Settings copy | Complete | Removed the modal description, journal eyebrow and statistics footnote; one-line field descriptions. |
+| Trigger policy | Complete | Both gates must pass (was either). Defaults 24 hours and 3 chats (was 2 and 2). Code fallbacks now equal `default_config.yaml`, checked by a test. |
+| Retry backoff | Complete | Any attempt restarts the wait, so failures are not retried on every reply. |
+| Cheap gate | Complete | The per-reply check reads the state file and loaded contexts only; chat files are read off the event loop when a dream starts, and the chat is saved only then. |
+| Bounded dreams | Complete | Newest 24 chats and 48 vector memories per dream; older pending activity is passed over and logged. |
+| Durable progress | Complete | `sessions_through` is saved after each batch; finished chats are not replayed after a later failure. Vector memories keep the last-success checkpoint. |
+| Profile scope | Complete | Chats resolve their profile from the framework's own `agent_profile` field; the extension no longer writes its own copy. |
+| Next-dream status | Complete | The journal status shows remaining time or chats, Off, or missing auto-memorize, from the settings as edited. Last-run outcome moved to the Last dream row. |
+
+Not done: exposing the `MEMORY.md` index to the agent, replacing per-chat query
+generation with direct similarity search, and a quality evaluation. No real
+dream has run on this version yet; model and database calls were mocked.

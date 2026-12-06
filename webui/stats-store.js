@@ -28,19 +28,35 @@ export const store = createStore("autodreamStats", {
 
     get stats() { return this.data?.stats || {}; },
     get last() { return this.stats.last_run || {}; },
-    get status() {
+    // What stands between now and the next dream, from the settings as currently edited.
+    status(config, pluginStatus) {
         if (this.loading) return "Loading…";
         if (!this.data) return "Unavailable";
-        if (this.data.running) return "Dreaming";
-        return ({ updated: "Memories updated", noop: "No changes needed", failed: "Last dream failed" })[this.last.status]
-            || (this.data.last_dream_at ? "Waiting for next dream" : "Ready to dream");
+        if (this.data.running) return "Dreaming…";
+        if (pluginStatus === "disabled") return "Off";
+        if (!this.data.memorize_enabled) return "Needs memory auto-memorize";
+        const waits = [];
+        const last = this.data.last_attempt_at;
+        const hours = last ? (config.min_hours || 0) - (Date.now() - new Date(last)) / 36e5 : 0;
+        if (hours > 0) waits.push(`in ${this.duration(hours * 3600)}`);
+        const chats = Math.max(1, config.min_sessions || 0) - this.data.pending_sessions;
+        if (chats > 0) waits.push(`after ${chats} more ${chats === 1 ? "chat" : "chats"}`);
+        return waits.length ? `Next dream ${waits.join(", ")}` : "Dreams after your next reply";
+    },
+    get lastDream() {
+        if (!this.data) return "—";
+        const when = this.last.finished_at || this.data.last_dream_at;
+        if (!when) return "Not yet";
+        const outcome = ({ updated: "memories updated", noop: "no changes", failed: "failed" })[this.last.status];
+        return new Date(when).toLocaleString() + (outcome ? ` · ${outcome}` : "");
     },
     number(value) { return this.data ? Number(value || 0).toLocaleString() : "—"; },
-    date(value) { return value ? new Date(value).toLocaleString() : "No dreams recorded yet"; },
     duration(value) {
         if (value == null) return "—";
         const seconds = Math.round(value);
-        return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+        if (seconds < 60) return `${seconds}s`;
+        if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+        return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
     },
     cleanup() { this.requestId++; },
 });
