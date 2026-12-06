@@ -3,3 +3,5 @@ min_hours: 24
 min_sessions: 3
 line_limit: 120
 consolidate_every_n_dreams: 2
+# Old raw memories reviewed per dream. 0 means AutoDream never removes raw memories.
+review_memories_per_dream: 30

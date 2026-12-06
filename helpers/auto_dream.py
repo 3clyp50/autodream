@@ -39,6 +39,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "min_sessions": 3,
     "line_limit": 120,
     "consolidate_every_n_dreams": 2,
+    "review_memories_per_dream": 30,
 }
 
 MAX_DREAM_BATCHES = 3
@@ -58,6 +59,13 @@ AUTO_DREAM_LOG_MAX_ENTRIES = 40
 RELATED_VECTOR_THRESHOLD = 0.58
 RELATED_VECTOR_PER_QUERY = 4
 MIN_ORPHAN_OVERLAP = 0.5
+VECTOR_STATE_SCHEMA = 2
+MAX_SECTION_CHARS = 1000
+MAX_REVIEW_INPUT_CHARS = 40000
+RAW_ARCHIVE_FILE = "memories.jsonl"
+# Review order: solutions pile up fastest, then fragments, then main.
+REVIEW_AREAS = ("solutions", "fragments", "main")
+REVIEW_REASONS = ("duplicate", "stale", "throwaway")
 
 _RUNNING_SUBDIRS: set[str] = set()
 _RUNNING_LOCK = threading.Lock()
@@ -146,6 +154,8 @@ async def _run_auto_dream(
                 f"AutoDream skipped {skipped_sessions} older sessions for '{memory_subdir}'."
             )
         line_limit = get_setting(config, "line_limit") or DEFAULT_SETTINGS["line_limit"]
+        # 0 means AutoDream never removes raw memories, neither superseded nor reviewed ones.
+        review_limit = get_setting(config, "review_memories_per_dream")
 
         started = time.monotonic()
         run_stats = {
@@ -155,6 +165,7 @@ async def _run_auto_dream(
             "input_tokens": 0,
             "output_tokens": 0,
             "sessions": len(recent_sessions),
+            "removed_memories": 0,
         }
         background_context = AgentContext(
             config=initialize_agent(
@@ -317,6 +328,20 @@ async def _run_auto_dream(
             if session_batch:
                 state["sessions_through"] = serialize_datetime(session_batch[-1].last_message_at)
                 save_auto_dream_state(memory_subdir, state)
+            # Index each batch as it lands so a later failure cannot leave files unrecallable.
+            vector_sync = await sync_autodream_vector_memory(memory_subdir)
+            if review_limit:
+                # The new file now carries what these raw memories said; solutions keep their steps.
+                retirable = {
+                    str(item["id"])
+                    for item in [*vector_batch, *related_vector_memories]
+                    if item.get("area") != "solutions"
+                }
+                run_stats["removed_memories"] += len(await remove_raw_memories(memory_subdir, {
+                    memory_id: {"reason": "superseded", "covered_by": change["path"]}
+                    for change in plan["changes"] if change["action"] == "upsert"
+                    for memory_id in change.get("source_memory_ids", []) if memory_id in retirable
+                }, max_chars=MAX_RECENT_VECTOR_MEMORY_CHARS))
 
         result = {
             "summary": " | ".join(item["summary"] for item in results),
@@ -358,6 +383,7 @@ async def _run_auto_dream(
                         plan=plan_consolidate,
                         existing_files=existing_files_for_consolidation,
                         line_limit=line_limit,
+                        allow_unmerged_delete=True,
                         run_metadata={
                             "memory_scope": memory_scope,
                             "phase": "consolidation"
@@ -367,12 +393,25 @@ async def _run_auto_dream(
                     raise ValueError(f"AutoDream consolidation failed: {e}") from e
 
         vector_sync = await sync_autodream_vector_memory(memory_subdir)
-        
+
         final_summary = result["summary"]
         changed = result["changed"]
         if consolidate_result and consolidate_result["changed"]:
             final_summary += f" | Consolidation: {consolidate_result['summary']}"
             changed = True
+
+        if review_limit:
+            # Old raw memories are reviewed a few per dream. A bad review never fails the dream.
+            try:
+                review_summary, reviewed_away = await review_raw_memories(
+                    memory_subdir, state, review_limit, memory_scope, agent, call_dream_model
+                )
+                run_stats["removed_memories"] += reviewed_away
+            except Exception as exc:
+                PrintStyle.error(f"AutoDream memory review skipped for '{memory_subdir}': {exc}")
+                review_summary = "Memory review skipped: its plan was not valid."
+            final_summary += f" | {review_summary}"
+            changed = changed or bool(run_stats["removed_memories"])
 
         save_auto_dream_state(
             memory_subdir,
@@ -389,6 +428,7 @@ async def _run_auto_dream(
                 "last_created_files": result["created_files"] + (consolidate_result["created_files"] if consolidate_result else []),
                 "last_updated_files": result["updated_files"] + (consolidate_result["updated_files"] if consolidate_result else []),
                 "last_deleted_files": result["deleted_files"] + (consolidate_result["deleted_files"] if consolidate_result else []),
+                "last_removed_memories": run_stats["removed_memories"],
                 "last_orphan_candidates": [
                     item.get("memory_subdir", "") for item in orphan_candidates
                 ],
@@ -439,8 +479,8 @@ def record_dream_stats(memory_subdir: str, run: dict[str, Any]) -> None:
     stats.setdefault("tracking_since", run["started_at"])
     counter = "failed_dreams" if run["status"] == "failed" else "completed_dreams"
     stats[counter] = stats.get(counter, 0) + 1
-    for key in ("model_calls", "input_tokens", "output_tokens", "duration_seconds"):
-        stats[key] = stats.get(key, 0) + run[key]
+    for key in ("model_calls", "input_tokens", "output_tokens", "duration_seconds", "removed_memories"):
+        stats[key] = stats.get(key, 0) + run.get(key, 0)
     stats["last_run"] = run
     write_stream_atomic(
         io.BytesIO(json.dumps(stats, ensure_ascii=False, indent=2).encode("utf-8")),
@@ -456,6 +496,7 @@ async def apply_auto_dream_plan(
     run_metadata: dict[str, Any] | None = None,
     source_context_ids: set[str] | None = None,
     source_memory_ids: set[str] | None = None,
+    allow_unmerged_delete: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(plan, dict) or not isinstance(plan.get("changes"), list):
         raise ValueError("AutoDream plan must contain a changes array.")
@@ -524,7 +565,9 @@ async def apply_auto_dream_plan(
                 raise ValueError(f"AutoDream cannot delete an unseen file: {name}")
             if not isinstance(change.get("reason"), str) or not change["reason"].strip():
                 raise ValueError(f"AutoDream deletion requires a reason: {name}")
-            if not isinstance(change.get("replacement"), str):
+            if not isinstance(change.get("replacement"), str) and not (
+                allow_unmerged_delete and change.get("replacement") is None
+            ):
                 raise ValueError(f"AutoDream deletion requires a replacement: {name}")
             sources = {name}
 
@@ -538,11 +581,18 @@ async def apply_auto_dream_plan(
             originals[source] = original
         changes[name] = change
 
+    unmerged = 0
     for name, change in changes.items():
         if change["action"] == "delete":
+            if change.get("replacement") is None:
+                unmerged += 1
+                continue
             replacement = changes.get(change["replacement"], {})
             if replacement.get("action") != "upsert" or name not in replacement.get("source_files", []):
                 raise ValueError(f"AutoDream deletion must reference a planned merge: {name}")
+    # Dropping a file outright is for the odd worthless one, not for emptying the memory.
+    if unmerged > max(1, len(supplied) // 4):
+        raise ValueError("AutoDream plan drops too many files without a replacement.")
 
     # Render the entire validated plan before creating backups or changing files.
     current_scope = (run_metadata or {}).get("memory_scope", {})
@@ -649,7 +699,8 @@ async def sync_autodream_vector_memory(memory_subdir: str) -> dict[str, int]:
         vector_state.get("files", {}) if isinstance(vector_state.get("files"), dict) else {}
     )
 
-    if not vector_state.get("initialized"):
+    # A new schema re-indexes every file once, replacing whole-file entries with sections.
+    if vector_state.get("schema_version") != VECTOR_STATE_SCHEMA:
         stale_ids = [
             str(doc.metadata.get("id", "")).strip()
             for doc in db.db.get_all_docs().values()
@@ -662,47 +713,42 @@ async def sync_autodream_vector_memory(memory_subdir: str) -> dict[str, int]:
 
     current_paths = {
         path.name: path
-        for path in Path(get_autodream_memories_dir(memory_subdir)).glob("*.md")
+        for path in sorted(Path(get_autodream_memories_dir(memory_subdir)).glob("*.md"))
         if path.is_file()
     }
 
-    for file_name in list(file_map):
-        if file_name in current_paths:
-            continue
-        old_ids = normalize_string_list(file_map[file_name].get("ids", []))
-        if old_ids:
-            await db.delete_documents_by_ids(old_ids)
-        del file_map[file_name]
+    try:
+        for file_name in list(file_map):
+            if file_name in current_paths:
+                continue
+            old_ids = normalize_string_list(file_map[file_name].get("ids", []))
+            if old_ids:
+                await db.delete_documents_by_ids(old_ids)
+            del file_map[file_name]
 
-    for file_name, file_path in current_paths.items():
-        text = file_path.read_text(encoding="utf-8")
-        checksum = hashlib.md5(text.encode("utf-8")).hexdigest()
-        tracked = file_map.get(file_name, {})
-        tracked_ids = normalize_string_list(tracked.get("ids", []))
-        if tracked.get("checksum") == checksum and tracked_ids:
-            continue
+        for file_name, file_path in current_paths.items():
+            text = file_path.read_text(encoding="utf-8")
+            checksum = hashlib.md5(text.encode("utf-8")).hexdigest()
+            tracked = file_map.get(file_name, {})
+            tracked_ids = normalize_string_list(tracked.get("ids", []))
+            if tracked.get("checksum") == checksum and tracked_ids:
+                continue
 
-        if tracked_ids:
-            await db.delete_documents_by_ids(tracked_ids)
-
-        frontmatter, body = parse_frontmatter(text)
-        inserted_ids = await db.insert_documents(
-            [build_autodream_document(memory_subdir, file_path, frontmatter, body)]
+            frontmatter, body = parse_frontmatter(text)
+            inserted_ids = await db.insert_documents(
+                build_autodream_documents(memory_subdir, file_path, frontmatter, body),
+                delete_ids=tracked_ids,
+            )
+            file_map[file_name] = {
+                "checksum": checksum,
+                "ids": inserted_ids,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+    finally:
+        # Keep what was indexed even if a later file fails, so a retry cannot index it twice.
+        save_autodream_vector_state(
+            memory_subdir, {"schema_version": VECTOR_STATE_SCHEMA, "files": file_map}
         )
-        file_map[file_name] = {
-            "checksum": checksum,
-            "ids": inserted_ids,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }
-
-    save_autodream_vector_state(
-        memory_subdir,
-        {
-            "schema_version": 1,
-            "initialized": True,
-            "files": file_map,
-        },
-    )
 
     return {
         "file_count": len(file_map),
@@ -710,6 +756,162 @@ async def sync_autodream_vector_memory(memory_subdir: str) -> dict[str, int]:
             len(normalize_string_list(entry.get("ids", []))) for entry in file_map.values()
         ),
     }
+
+
+async def remove_raw_memories(
+    memory_subdir: str, removals: dict[str, dict[str, Any]], max_chars: int = 0
+) -> list[str]:
+    """Archive raw memories with the reason for their removal, then delete them.
+
+    With max_chars, longer memories stay: the model only saw a shortened copy of them.
+    """
+    if not removals:
+        return []
+    from plugins._memory.helpers.memory import Memory
+
+    db = await Memory.get_by_subdir(memory_subdir, preload_knowledge=False)
+    docs = [
+        doc for doc in db.db.get_by_ids(list(removals))
+        if not doc.metadata.get("autodream_source") and not doc.metadata.get("knowledge_source")
+        and not (max_chars and len(doc.page_content) > max_chars)
+    ]
+    if not docs:
+        return []
+    archive = Path(get_autodream_root(memory_subdir)) / "archive" / RAW_ARCHIVE_FILE
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    removed_at = datetime.now(timezone.utc).isoformat()
+    with archive.open("a", encoding="utf-8") as stream:
+        for doc in docs:
+            stream.write(json.dumps({
+                "removed_at": removed_at,
+                **removals[doc.metadata["id"]],
+                "metadata": doc.metadata,
+                "content": doc.page_content,
+            }, ensure_ascii=False, default=str) + "\n")
+    ids = [doc.metadata["id"] for doc in docs]
+    await db.delete_documents_by_ids(ids)
+    return ids
+
+
+def review_key(metadata: dict[str, Any]) -> list[Any]:
+    area = str(metadata.get("area", ""))
+    saved = parse_memory_timestamp(metadata.get("timestamp", "")) or datetime.min.replace(
+        tzinfo=timezone.utc
+    )
+    return [
+        REVIEW_AREAS.index(area) if area in REVIEW_AREAS else len(REVIEW_AREAS),
+        serialize_datetime(saved),
+        str(metadata.get("id", "")),
+    ]
+
+
+def select_review_window(docs: list[Document], cursor: Any, limit: int) -> list[Document]:
+    """The next raw memories in rotation: after the cursor, or from the start once it wraps."""
+    ordered = sorted(
+        (
+            doc for doc in docs
+            if doc.metadata.get("id")
+            and not doc.metadata.get("autodream_source")
+            and not doc.metadata.get("knowledge_source")
+        ),
+        key=lambda doc: review_key(doc.metadata),
+    )
+    pending = [doc for doc in ordered if isinstance(cursor, list) and review_key(doc.metadata) > cursor]
+    # Entries are reviewed in full, so long ones make the window shorter instead of being cut.
+    window: list[Document] = []
+    size = 0
+    for doc in (pending or ordered)[:limit]:
+        size += len(doc.page_content)
+        if window and size > MAX_REVIEW_INPUT_CHARS:
+            break
+        window.append(doc)
+    return window
+
+
+def validate_review_plan(plan: Any, memory_ids: set[str]) -> dict[str, dict[str, Any]]:
+    """Removals name supplied memories; those without a surviving copy are capped per pass."""
+    if not isinstance(plan, dict) or not isinstance(plan.get("remove"), list):
+        raise ValueError("AutoDream review must contain a remove array.")
+    removals: dict[str, dict[str, Any]] = {}
+    unbacked_left = max(1, len(memory_ids) // 4)
+    for item in plan["remove"]:
+        if not isinstance(item, dict) or item.get("reason") not in REVIEW_REASONS:
+            raise ValueError("AutoDream review entries need a known reason.")
+        memory_id = item.get("id")
+        if memory_id not in memory_ids or memory_id in removals:
+            raise ValueError(f"AutoDream review names an unknown or repeated memory: {memory_id}")
+        if item["reason"] == "duplicate":
+            removals[memory_id] = {"reason": "duplicate", "kept": item.get("kept")}
+        elif unbacked_left:
+            # Past the cap the rest stays for the next time the rotation reaches it.
+            unbacked_left -= 1
+            removals[memory_id] = {"reason": item["reason"]}
+    for memory_id, why in removals.items():
+        if why["reason"] == "duplicate" and (why["kept"] not in memory_ids or why["kept"] in removals):
+            raise ValueError(f"AutoDream review must keep one copy of a duplicate: {memory_id}")
+    return removals
+
+
+async def review_raw_memories(
+    memory_subdir: str,
+    state: dict[str, Any],
+    limit: int,
+    memory_scope: dict[str, Any],
+    agent: Any,
+    call_model: Any,
+) -> tuple[str, int]:
+    from plugins._memory.helpers.memory import Memory
+
+    db = await Memory.get_by_subdir(memory_subdir, preload_knowledge=False)
+    window = select_review_window(
+        list(db.db.get_all_docs().values()), state.get("review_cursor"), limit
+    )
+    if not window:
+        return "No raw memories to review.", 0
+    # The rotation moves on even if this review fails; the window returns next time around.
+    state["review_cursor"] = review_key(window[-1].metadata)
+
+    response = await call_model(
+        system=agent.read_prompt("autodream.review.sys.md"),
+        message=agent.read_prompt(
+            "autodream.review.msg.md",
+            memory_scope=json.dumps(memory_scope, ensure_ascii=False, indent=2),
+            memories=json.dumps(
+                [
+                    {
+                        "id": doc.metadata["id"],
+                        "area": doc.metadata.get("area", ""),
+                        "saved": doc.metadata.get("timestamp", ""),
+                        "content": doc.page_content,
+                    }
+                    for doc in window
+                ],
+                ensure_ascii=False,
+                indent=2,
+            ),
+        ),
+        background=True,
+    )
+    removals = validate_review_plan(
+        DirtyJson.parse_string((response or "").strip()),
+        {str(doc.metadata["id"]) for doc in window},
+    )
+    removed = await remove_raw_memories(memory_subdir, removals)
+    reasons = [removals[memory_id]["reason"] for memory_id in removed]
+    summary = f"Reviewed {len(window)} raw memories, removed {len(removed)}"
+    if removed:
+        summary += " (" + ", ".join(
+            f"{reasons.count(reason)} {reason}" for reason in REVIEW_REASONS if reason in reasons
+        ) + ")"
+    append_auto_dream_log(
+        memory_subdir=memory_subdir,
+        summary=summary + ".",
+        created_files=[],
+        updated_files=[],
+        deleted_files=[],
+        run_metadata={"memory_scope": memory_scope, "phase": "review"},
+    )
+    return summary + ".", len(removed)
 
 
 async def load_recent_vector_memories(
@@ -1228,9 +1430,10 @@ def render_auto_dream_log_entry(
             )
         )
 
-    lines.extend(render_log_file_line("Created", created_files))
-    lines.extend(render_log_file_line("Updated", updated_files))
-    lines.extend(render_log_file_line("Pruned", deleted_files))
+    if phase != "Review":
+        lines.extend(render_log_file_line("Created", created_files))
+        lines.extend(render_log_file_line("Updated", updated_files))
+        lines.extend(render_log_file_line("Pruned", deleted_files))
 
     orphan_candidates = run_metadata.get("orphan_candidates", [])
     if isinstance(orphan_candidates, list) and orphan_candidates:
@@ -1280,17 +1483,30 @@ def render_log_file_line(label: str, file_names: list[str]) -> list[str]:
     return [f"- {label}: {', '.join(file_names)}"]
 
 
-def build_autodream_document(
+def split_memory_sections(title: str, description: str, body: str) -> list[str]:
+    """One recallable entry per section, each headed by the file's index line."""
+    from plugins._document_query.helpers.chunks import split_text
+
+    header = f"# {title}\n{description}".strip()
+    body = re.sub(r"\A#(?!#).*\n?", "", body.strip())
+    sections = [
+        chunk
+        for section in re.split(r"\n(?=## )", body)
+        for chunk in split_text(section.strip(), size=MAX_SECTION_CHARS, overlap=0)
+    ]
+    return [f"{header}\n\n{section}" for section in sections] or [header]
+
+
+def build_autodream_documents(
     memory_subdir: str,
     file_path: Path,
     frontmatter: dict[str, Any],
     body: str,
-) -> Document:
+) -> list[Document]:
     from plugins._memory.helpers.memory import Memory
 
     title = collapse_single_line(frontmatter.get("title", "")) or file_path.stem
     description = collapse_single_line(frontmatter.get("description", ""))
-    content = body.strip() or f"# {title}\n"
     metadata: dict[str, Any] = {
         "area": Memory.Area.MAIN.value,
         "knowledge_source": False,
@@ -1315,7 +1531,10 @@ def build_autodream_document(
         if values:
             metadata[key] = values
 
-    return Document(page_content=content, metadata=metadata)
+    return [
+        Document(page_content=section, metadata=dict(metadata))
+        for section in split_memory_sections(title, description, body)
+    ]
 
 
 def load_autodream_vector_state(memory_subdir: str) -> dict[str, Any]:

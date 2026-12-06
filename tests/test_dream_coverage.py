@@ -30,12 +30,14 @@ VECTOR_CAP = dream.MAX_DREAM_BATCHES * dream.MAX_RECENT_VECTOR_MEMORIES
 
 async def check_coverage(
     session_count, vector_count, failure=None, stats_write_error=False, min_sessions=1, attempted=False,
+    review=0,
 ):
     with TemporaryDirectory() as directory, ExitStack() as stack:
         root = Path(directory)
         now = datetime.now(timezone.utc)
         previous = now - timedelta(days=1)
         runs = session_count >= min_sessions and not attempted
+        failed = failure not in (None, "review")
         expected_sessions = [str(i) for i in range(session_count)][-SESSION_CAP:]
         expected_vectors = [str(i) for i in range(vector_count)][-VECTOR_CAP:]
         initial_state = {"last_dream_at": previous.isoformat()}
@@ -46,6 +48,7 @@ async def check_coverage(
         stack.enter_context(patch.object(History, "_get_max_embeds", return_value=0))
         stack.enter_context(patch.object(dream, "get_autodream_config", return_value={
             "min_hours": 1, "min_sessions": min_sessions, "consolidate_every_n_dreams": 1,
+            "review_memories_per_dream": review,
         }))
         stack.enter_context(patch.object(dream, "get_memory_plugin_config", return_value={}))
         stack.enter_context(patch.object(dream, "initialize_agent"))
@@ -66,18 +69,20 @@ async def check_coverage(
                 "agents": [{"history": history.serialize()}],
             }))
         docs = {
-            str(i): Document(page_content=f"memory-{i}", metadata={
-                "id": str(i),
+            str(i): Document(page_content=f"memory-{i}" * (100 if i == 1 else 1), metadata={
+                "id": str(i), "area": "fragments" if i else "solutions",
                 "timestamp": (now - timedelta(minutes=30) + timedelta(seconds=i)).strftime("%Y-%m-%d %H:%M:%S"),
             }) for i in range(vector_count)
         }
         docs["old"] = Document(page_content="old", metadata={
             "id": "old", "timestamp": (previous - timedelta(seconds=1)).isoformat(),
         })
-        docs["generated"] = Document(page_content="generated", metadata={"autodream_source": True})
-        docs["knowledge"] = Document(page_content="knowledge", metadata={"knowledge_source": True})
+        docs["generated"] = Document(page_content="generated", metadata={"id": "generated", "autodream_source": True})
+        docs["knowledge"] = Document(page_content="knowledge", metadata={"id": "knowledge", "knowledge_source": True})
         db = Mock()
         db.db.get_all_docs.return_value = docs
+        db.db.get_by_ids.side_effect = lambda ids: [docs[i] for i in ids if i in docs]
+        db.delete_documents_by_ids = AsyncMock(side_effect=lambda ids: [docs.pop(i) for i in ids])
         stack.enter_context(patch.object(Memory, "get_by_subdir", new=AsyncMock(return_value=db)))
         related = stack.enter_context(patch.object(dream, "load_related_vector_memories", new=AsyncMock(return_value=[])))
         sync = stack.enter_context(patch.object(dream, "sync_autodream_vector_memory", new=AsyncMock(
@@ -85,6 +90,7 @@ async def check_coverage(
             side_effect=RuntimeError("sync failed") if failure == "sync" else None,
         )))
         batches = []
+        reviews = []
         consolidations = []
         query_sessions = []
         during_run = None
@@ -99,6 +105,10 @@ async def check_coverage(
                 if failure == "consolidation":
                     return '{"changes": "invalid"}'
                 return '{"changes": []}'
+            if system == "autodream.review.sys.md":
+                reviews.append([item["id"] for item in json.loads(message["memories"])])
+                target = "invented" if failure == "review" else "old"
+                return json.dumps({"remove": [{"id": target, "reason": "throwaway"}]})
             assert system == "autodream.sys.md"
             batches.append(message)
             if len(batches) == 2:
@@ -126,8 +136,8 @@ async def check_coverage(
         stats = dream.load_dream_stats("default")
         calls = context.return_value.agent0.call_utility_model.call_count
         if runs and not stats_write_error:
-            assert stats.get("failed_dreams", 0) == int(bool(failure))
-            assert stats.get("completed_dreams", 0) == int(not failure)
+            assert stats.get("failed_dreams", 0) == int(failed)
+            assert stats.get("completed_dreams", 0) == int(not failed)
             assert stats["model_calls"] == calls
             assert stats["input_tokens"] > 0 and stats["output_tokens"] > 0
             assert stats["last_run"]["sessions"] == len(expected_sessions)
@@ -140,16 +150,17 @@ async def check_coverage(
             assert not batches and calls == 0
             assert state == initial_state
             context.remove.assert_not_called()
-        elif failure:
+        elif failed:
             assert state["last_dream_at"] == previous.isoformat()
             assert dream.parse_iso_datetime(state["last_attempt_at"]) >= now
             assert errors.call_count == 1
             # Sessions from finished batches stay finished; only the rest is retried.
-            assert pending() == (expected_sessions[8:] if failure in ("batch", "invalid_changes") else [])
+            assert pending() == ([] if failure == "consolidation" else expected_sessions[8:])
+            # Each finished batch is indexed before the next one starts.
             if failure == "batch":
-                sync.assert_not_awaited()
+                assert sync.await_count == 1
         else:
-            assert errors.call_count == int(stats_write_error), errors.call_args
+            assert errors.call_count == int(stats_write_error) + int(failure == "review"), errors.call_args
             seen_sessions = [s["context_id"] for b in batches for s in json.loads(b["recent_sessions"])]
             seen_vectors = [v["id"] for b in batches for v in json.loads(b["recent_vector_memories"])]
             assert seen_sessions == expected_sessions
@@ -175,6 +186,26 @@ async def check_coverage(
                 "id": "boundary", "timestamp": checkpoint.strftime("%Y-%m-%d %H:%M:%S"),
             })
             assert [d["id"] for d in await dream.load_recent_vector_memories("default", checkpoint)] == ["boundary"]
+        archive = root / "memory/archive" / dream.RAW_ARCHIVE_FILE
+        if review and runs:
+            # Cited fragments give way to the file built from them. The solution keeps its steps,
+            # and the long fragment stays because the model only saw a shortened copy.
+            kept = [i for i in ("0", "1") if i in expected_vectors]
+            superseded = [i for i in expected_vectors if i not in kept]
+            reviewed_away = [] if failure == "review" else ["old"]
+            assert reviews == [[*kept, "old"]]
+            assert [json.loads(line)["metadata"]["id"] for line in archive.read_text().splitlines()] == [
+                *superseded, *reviewed_away,
+            ]
+            assert {"generated", "knowledge", *kept} <= set(docs)
+            assert not {*superseded, *reviewed_away} & set(docs)
+            assert state["last_removed_memories"] == stats["removed_memories"] == len(superseded) + len(reviewed_away)
+            assert state["review_cursor"][2] == "old"
+            assert "Memory review skipped" in state["last_summary"] or failure != "review"
+            assert await dream.remove_raw_memories("default", {"generated": {}, "knowledge": {}}) == []
+        else:
+            db.delete_documents_by_ids.assert_not_awaited()
+            assert not archive.exists() and not reviews
         if runs:
             context.remove.assert_called_once()
             # Any attempt, failed or not, holds the next one back for min_hours.
@@ -232,6 +263,98 @@ def check_gates():
             dream._RUNNING_SUBDIRS.discard("default")
 
 
+def check_review():
+    plan = lambda *items: {"remove": [dict(zip(("id", "reason", "kept"), item)) for item in items]}
+    ids = {str(i) for i in range(8)}
+    assert dream.validate_review_plan(plan(("1", "duplicate", "2"), ("3", "stale")), ids) == {
+        "1": {"reason": "duplicate", "kept": "2"}, "3": {"reason": "stale"},
+    }
+    # Removals without a surviving copy stop at a quarter of the window; duplicates do not count.
+    capped = dream.validate_review_plan(
+        plan(("1", "stale"), ("2", "duplicate", "7"), ("3", "throwaway"), ("4", "stale")), ids
+    )
+    assert list(capped) == ["1", "2", "3"]
+    assert dream.validate_review_plan({"remove": []}, ids) == {}
+    for bad in [
+        [], {"remove": "all"}, plan(("9", "stale")), plan(("1", "obsolete")), plan(("1", "stale"), ("1", "stale")),
+        plan(("1", "duplicate")), plan(("1", "duplicate", "9")), plan(("1", "duplicate", "1")),
+        plan(("1", "duplicate", "2"), ("2", "duplicate", "1")), plan(("1", "duplicate", "2"), ("2", "stale")),
+    ]:
+        try:
+            dream.validate_review_plan(bad, ids)
+        except ValueError:
+            continue
+        raise AssertionError(f"Accepted invalid review: {bad}")
+
+    doc = lambda key, area, day, **extra: Document(page_content=key, metadata={
+        "id": key, "area": area, "timestamp": f"2026-01-{day:02d} 10:00:00", **extra,
+    })
+    docs = [
+        doc("main", "main", 1), doc("frag-new", "fragments", 9), doc("frag-old", "fragments", 2),
+        doc("sol-new", "solutions", 8), doc("sol-old", "solutions", 3),
+        doc("durable", "main", 1, autodream_source=True), doc("knowledge", "main", 1, knowledge_source=True),
+    ]
+    window = lambda cursor, limit: [d.metadata["id"] for d in dream.select_review_window(docs, cursor, limit)]
+    assert window(None, 9) == ["sol-old", "sol-new", "frag-old", "frag-new", "main"]
+    assert window(None, 2) == ["sol-old", "sol-new"]
+    cursor = json.loads(json.dumps(dream.review_key(docs[3].metadata)))
+    assert window(cursor, 2) == ["frag-old", "frag-new"]
+    assert window(dream.review_key(docs[0].metadata), 2) == ["sol-old", "sol-new"]
+    for budget, expected in [(12, ["sol-old"]), (3, ["sol-old"]), (14, ["sol-old", "sol-new"])]:
+        with patch.object(dream, "MAX_REVIEW_INPUT_CHARS", budget):
+            assert window(None, 9) == expected
+
+    assert dream.split_memory_sections("Title", "About", "") == ["# Title\nAbout"]
+    long_section = "## Long\n" + "A sentence that fills the section. " * 80
+    sections = dream.split_memory_sections("Title", "About", f"# Title\n\nIntro.\n\n## One\nFirst.\n\n{long_section}")
+    assert sections[:2] == ["# Title\nAbout\n\nIntro.", "# Title\nAbout\n\n## One\nFirst."]
+    assert len(sections) > 3 and all(s.startswith("# Title\nAbout\n\n") for s in sections)
+    assert all(len(s) <= dream.MAX_SECTION_CHARS + len("# Title\nAbout\n\n") for s in sections)
+    assert "".join(s.split("\n\n", 1)[1] for s in sections[2:]).count("A sentence") == 80
+
+
+async def check_index():
+    """Durable files are indexed by section, and a failed file cannot be indexed twice on retry."""
+    with TemporaryDirectory() as directory, patch.object(dream, "get_autodream_root", return_value=directory):
+        memories = Path(directory) / "memories"
+        memories.mkdir()
+        for name in ("a.md", "b.md"):
+            (memories / name).write_text(f"---\ntitle: {name}\ndescription: About\n---\n\n## One\nFirst.\n\n## Two\nSecond.\n")
+        stored = {"legacy": Document(page_content="whole file", metadata={"id": "legacy", "autodream_source": True})}
+        fail = ["b.md"]
+
+        async def insert(documents, delete_ids=()):
+            if documents[0].metadata["source_file"] in fail:
+                raise RuntimeError("embedding unavailable")
+            for key in delete_ids:
+                del stored[key]
+            ids = [f"{documents[0].metadata['source_file']}-{len(stored) + i}" for i in range(len(documents))]
+            stored.update(zip(ids, documents))
+            return ids
+
+        db = Mock()
+        db.db.get_all_docs.return_value = stored
+        db.insert_documents = insert
+        db.delete_documents_by_ids = AsyncMock(side_effect=lambda ids: [stored.pop(i) for i in ids])
+        with patch.object(Memory, "get_by_subdir", new=AsyncMock(return_value=db)):
+            try:
+                await dream.sync_autodream_vector_memory("default")
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("Index failure was ignored")
+            assert sorted(d.page_content for d in stored.values()) == [
+                "# a.md\nAbout\n\n## One\nFirst.", "# a.md\nAbout\n\n## Two\nSecond.",
+            ]
+            fail.clear()
+            assert await dream.sync_autodream_vector_memory("default") == {"file_count": 2, "doc_count": 4}
+            assert len(stored) == 4
+            (memories / "a.md").write_text("---\ntitle: a.md\ndescription: About\n---\n\n## One\nChanged.\n")
+            (memories / "b.md").unlink()
+            assert await dream.sync_autodream_vector_memory("default") == {"file_count": 1, "doc_count": 1}
+            assert [d.page_content for d in stored.values()] == ["# a.md\nAbout\n\n## One\nChanged."]
+
+
 async def main():
     for sessions, vectors, failure in [
         (0, 0, None), (1, 0, None), (8, 16, None), (9, 17, None),
@@ -243,6 +366,13 @@ async def main():
 
     await check_coverage(1, 0, stats_write_error=True)
     print("PASS statistics write failure does not change dream completion")
+
+    await check_coverage(9, 17, review=5)
+    await check_coverage(9, 17, "review", review=5)
+    await check_coverage(1, 0, review=5)
+    check_review()
+    await check_index()
+    print("PASS superseded and reviewed memories are archived then removed; files are indexed by section")
 
     await check_coverage(2, 0, min_sessions=3)
     await check_coverage(3, 0, attempted=True)

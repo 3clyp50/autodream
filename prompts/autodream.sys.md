@@ -60,6 +60,6 @@ Return JSON only, with this shape:
 - Use concise file names with `.md` or `.promptinclude.md`, and prefer stable concept-oriented names over session-topic names.
 - Memory file content should be polished, evergreen, and useful for future retrieval.
 - Set `grounding` to `grounded` when the memory is directly supported by the supplied sessions or memories. Otherwise set it to `inferred`.
-- Populate `source_memory_ids` when you relied on vector-memory items.
+- Populate `source_memory_ids` when you relied on vector-memory items. Cited fragment and main memories may be retired from recall once your file is saved, so the file must preserve everything worth keeping from them.
 - In `source_first_prompts`, use short plain-text excerpts of the user's first message. Do not wrap them in JSON objects
   or pseudo-API shapes (no `{"user_message": "..."}`); the host stores them as readable YAML strings.

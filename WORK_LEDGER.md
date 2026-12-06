@@ -63,7 +63,7 @@ improvement in answer quality.
   to `main` authorized by the user. The quality evaluation and other follow-ups
   listed above have not been implemented or measured.
 
-## Dream statistics — 30 September 2026
+## Dream statistics (30 September 2026)
 
 | Item | Status | Decision |
 | --- | --- | --- |
@@ -112,6 +112,33 @@ checking the thresholds.
 | Profile scope | Complete | Chats resolve their profile from the framework's own `agent_profile` field; the extension no longer writes its own copy. |
 | Next-dream status | Complete | The journal status shows remaining time or chats, Off, or missing auto-memorize, from the settings as edited. Last-run outcome moved to the Last dream row. |
 
-Not done: exposing the `MEMORY.md` index to the agent, replacing per-chat query
-generation with direct similarity search, and a quality evaluation. No real
-dream has run on this version yet; model and database calls were mocked.
+Not done: replacing per-chat query generation with direct similarity search,
+and a quality evaluation. No real dream has run on this version yet; model and
+database calls were mocked.
+
+## Raw-memory cleanup and section indexing (6 December 2026)
+
+Evidence from the maintainer's default scope: 541 raw memories (334 solutions,
+194 fragments, 13 main) that AutoDream could not remove at all, and 22 durable
+files of which only 2 were in the vector store, because the index was synced
+only at the end of a fully successful dream.
+
+| Item | Status | Decision |
+| --- | --- | --- |
+| Use of `MEMORY.md` | Complete | The index stays out of the prompt. Durable files are indexed by section (up to 1,000 characters, each headed by title and description), so recall returns the matching section instead of one entry per file. A schema bump re-indexes existing files once. |
+| Index freshness | Complete | The vector index is synced after every batch. Its state is saved even when a file fails, so a retry cannot index a file twice. |
+| Superseded memories | Complete | Fragment and main memories cited by a new or updated durable file are retired once the file is indexed. Solutions and entries longer than the 700 characters shown to the model are kept. |
+| Review of old memories | Complete | One utility call per dream reads the next 30 raw memories in full (40,000-character budget), solutions first, and removes duplicates, stale and throwaway entries. Duplicates need a surviving copy in the same batch; other removals stop at a quarter of the batch. An invalid review is skipped, not fatal. |
+| Recoverability | Complete | Every removed memory is appended to `archive/memories.jsonl` with content, metadata and reason before deletion. |
+| Worthless durable files | Complete | Consolidation may delete a file without a merge, at most a quarter of the supplied files per pass. |
+| Opt-out | Complete | `review_memories_per_dream: 0` disables every raw-memory removal. |
+
+Rejected: a `covered` review reason. The reviewer sees only index lines, not
+file contents, so it would be guessing; superseding covers that case with the
+file and the memory side by side.
+
+Measured on that scope, read-only: a full review rotation takes 23 dreams,
+averaging about 8,000 tokens of input per review; re-indexing 22 files into 75
+sections took under 2 seconds of embedding time. The review window is in time
+order, so duplicates saved far apart are not compared with each other. The
+review call itself has not run against a real model yet.

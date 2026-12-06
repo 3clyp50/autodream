@@ -33,8 +33,9 @@ costs one bounded dream instead of model calls for every old chat. Semantic
 searches use the chats in that same batch. Durable files and the index are
 refreshed between batches; consolidation runs once after the learning batches.
 
-Progress is saved after every batch: chats from finished batches are not replayed
-when a later batch, consolidation, or vector sync fails. Chats active during a
+Progress is saved after every batch, and the batch's files are indexed for
+recall right away: chats from finished batches are not replayed when a later
+batch, consolidation, or vector sync fails. Chats active during a
 dream stay eligible for the next one. Vector memories are selected from the last
 successful dream, so a retry may show the same fragments again; those from the
 checkpoint's second are replayed because their timestamps have only second
@@ -51,8 +52,10 @@ or deleted. New files must cite supplied session/vector IDs or source files.
 The host validates the entire plan before any mutation. Each target has one
 explicit normalized Markdown path. A deletion requires a replacement upsert in
 the same plan that names the original in `source_files`. Replacements are written
-before their sources are removed. Invalid plans fail the run instead of silently
-advancing the checkpoint.
+before their sources are removed. Consolidation alone may also drop a file that
+has no lasting value without a replacement: at most a quarter of the supplied
+files per pass (always at least one), archived like any other deletion. Invalid
+plans fail the run instead of silently advancing the checkpoint.
 
 Updates preserve existing metadata; merges inherit source chat IDs, vector IDs,
 first-prompt references, and source-file lineage without count-based truncation.
@@ -74,6 +77,35 @@ to restore it. Remove an unwanted replacement separately if needed. A subsequent
 successful dream rebuilds the index and synchronizes active files to the vector
 store. Review active files before restoring a failed multi-file merge.
 
+## Raw Memory Cleanup
+
+Old chats are harmless once they are behind you. Old memories are not: a stale
+or duplicated entry keeps being recalled. So each dream also tidies the raw
+entries that `_memory` saved, in two ways:
+
+- **Superseded entries.** When a dream writes a durable file and cites the
+  fragment or main memories it was built from, those entries are retired, since
+  the file now carries what they said. Solutions are never retired this way,
+  because a summary would lose their steps. Entries longer than the 700
+  characters the model is shown also stay.
+- **Review of older entries.** Each dream reads the next
+  `review_memories_per_dream` raw entries (default 30, in full, within a
+  40,000-character budget) and removes duplicates, stale entries, and throwaway
+  ones. It works through solutions first, then fragments, then main, oldest
+  first, and starts over when it reaches the end. A duplicate is only removed
+  when the copy that stays is in the same batch. Stale and throwaway removals
+  are limited to a quarter of the batch per dream.
+
+Nothing is lost: every removed entry is first appended to
+`autodream/archive/memories.jsonl` with its content, metadata, and the reason.
+To bring one back, save its `content` as a memory again. A review whose plan is
+not valid is skipped without failing the dream. Knowledge files and AutoDream's
+own entries are never touched. Set `review_memories_per_dream` to 0 and
+AutoDream never removes a raw memory.
+
+This adds one utility-model call per dream, in the background, of about 10,000
+tokens at most.
+
 ## Files Written
 
 For each memory scope, AutoDream writes:
@@ -81,6 +113,7 @@ For each memory scope, AutoDream writes:
 - `autodream/MEMORY.md` as a compact index
 - `autodream/memories/*.md` as durable memory files
 - `autodream/archive/<original-name>/<sha256>.md` as recoverable originals, excluded from active retrieval
+- `autodream/archive/memories.jsonl` as the record of removed raw memories
 - `autodream/.dream-log.md` as a short changelog of each dream run
 - `autodream/state.json` and `autodream/vector_state.json` as plugin bookkeeping
 - `autodream/stats.json` as cumulative dream statistics
@@ -91,13 +124,13 @@ AutoDream follows the same broad pattern as Claude Code's `MEMORY.md`, but per m
 
 - `MEMORY.md` is an index, not the memory itself.
 - The real durable content lives in the sibling markdown files under `autodream/memories/`.
-- Those durable files are synced into the `_memory` vector database so symbolic browsing and semantic recall stay aligned.
+- Those durable files are synced into the `_memory` vector database one section at a time, each headed by its file's title and description. Recall brings back the section that matches the conversation, so the index never needs to be loaded into the prompt and costs no tokens by itself.
 
 ## Dream Statistics
 
 Open AutoDream's **Config** panel to see the Dream journal: completed dreams,
 estimated input/output tokens, utility-model calls, last duration, latest result,
-and the last successful memory-file count. The status line says what the next
+raw memories removed, and the last successful memory-file count. The status line says what the next
 dream is waiting for: remaining time, more chats, a disabled plugin, or disabled
 auto-memorize. It follows the settings as you edit them. Use **Refresh** to
 update the panel.
@@ -109,8 +142,8 @@ remains visible, but historical totals are not reconstructed. Failed attempts ar
 counted separately, and their known text estimates and calls contribute to totals.
 Token figures use Agent Zero's text-token estimator, not provider billing usage;
 embeddings, hidden reasoning, provider retries and provider-specific message
-formatting are excluded. Summary, query, learning and consolidation calls are
-included.
+formatting are excluded. Summary, query, learning, consolidation and review
+calls are included.
 
 Statistics are stored atomically in `autodream/stats.json`, separate from the
 processing checkpoint and memory files. A statistics-file write failure is logged
@@ -132,6 +165,8 @@ Tune its settings:
 - `line_limit`: maximum lines in the `MEMORY.md` index (default 120)
 - `consolidate_every_n_dreams`: merge overlapping memories every N dreams
   (default 2, 0 turns it off)
+- `review_memories_per_dream`: old raw memories reviewed per dream (default 30;
+  0 means AutoDream never removes raw memories)
 
 Set both waits to 0 to dream after every reply, which is useful for testing.
 
@@ -146,8 +181,9 @@ PYTHONPATH=. python usr/plugins/autodream/tests/test_dream_stats.py
 ```
 
 These checks use isolated temporary files and mocked model/database calls. They
-cover the trigger gates, bounded batching, per-batch progress, checkpoint
-failures, complete-file input, plan validation, provenance, archives, and
-interrupted writes; they do not measure answer quality.
+cover the trigger gates, bounded batching, per-batch progress and indexing,
+checkpoint failures, complete-file input, plan validation, provenance, archives,
+interrupted writes, raw-memory cleanup, and section indexing; they do not
+measure answer quality.
 Implementation progress and remaining follow-ups are recorded in
 [WORK_LEDGER.md](WORK_LEDGER.md).

@@ -51,6 +51,7 @@
                             <div class="autodream-detail"><span>Last dream</span><span x-text="dreamStats.lastDream"></span></div>
                             <div class="autodream-detail"><span>Memory scope</span><code x-text="dreamStats.data?.memory_scope || '—'"></code></div>
                             <div class="autodream-detail"><span>Input / output tokens</span><span x-text="`${dreamStats.number(dreamStats.stats.input_tokens)} / ${dreamStats.number(dreamStats.stats.output_tokens)}`"></span></div>
+                            <div class="autodream-detail"><span>Raw memories removed</span><span x-text="dreamStats.number(dreamStats.stats.removed_memories)"></span></div>
                             <div class="autodream-detail"><span>Memory files / failed dreams</span><span x-text="`${dreamStats.data?.memory_file_count ?? '—'} / ${dreamStats.number(dreamStats.stats.failed_dreams)}`"></span></div>
                         </div>
                     </section>
@@ -101,6 +102,18 @@
                     </div>
                     <div class="field-control">
                         <input type="number" x-model.number="config.consolidate_every_n_dreams" min="0" />
+                    </div>
+                </div>
+
+                <div class="field">
+                    <div class="field-label">
+                        <div class="field-title">Memory Review</div>
+                        <div class="field-description">
+                            Old memories checked per dream; removed ones are archived. 0 leaves them untouched.
+                        </div>
+                    </div>
+                    <div class="field-control">
+                        <input type="number" x-model.number="config.review_memories_per_dream" min="0" />
                     </div>
                 </div>
             </div>

@@ -184,6 +184,26 @@ async def main():
         assert len(list((root / "memories").glob("*.promptinclude.md"))) == 1
         print("PASS validated current evidence and stable explicit paths")
 
+        # Only consolidation may drop a file without a merge, and only the odd one.
+        supplied, _ = dream.prepare_memory_input("default")
+        drops = [{"action": "delete", "path": name, "reason": "Built from test data"}
+                 for name in ("hidden.md", "merged.md")]
+        before = snapshot(root)
+        for plan, flag in [(drops[:1], False), (drops, True)]:
+            try:
+                await dream.apply_auto_dream_plan("default", {"changes": plan}, 120, supplied,
+                                                  allow_unmerged_delete=flag)
+            except ValueError:
+                assert snapshot(root) == before
+            else:
+                raise AssertionError(f"Accepted an unmerged deletion: {plan}")
+        hidden = (root / "memories/hidden.md").read_bytes()
+        result = await dream.apply_auto_dream_plan("default", {"changes": drops[:1]}, 120, supplied,
+                                                  allow_unmerged_delete=True)
+        assert result["deleted_files"] == ["hidden.md"] and not (root / "memories/hidden.md").exists()
+        assert (root / "archive/hidden.md" / (hashlib.sha256(hidden).hexdigest() + ".md")).read_bytes() == hidden
+        print("PASS consolidation can drop one worthless file, archived first")
+
         supplied, _ = dream.prepare_memory_input("default")
         result = await dream.apply_auto_dream_plan("default", {"changes": []}, 120, supplied)
         assert result["changed"] is False
