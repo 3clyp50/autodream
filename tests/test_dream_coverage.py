@@ -62,6 +62,8 @@ async def check_coverage(
             history = History(agent=None)
             history.add_message(False, {"user_message": "Hello!"}).metadata["initial_seed"] = True
             history.add_message(False, {"user_message": f"session-{i}"})
+            if i < 2:
+                history.add_message(True, "long work " * dream.MAX_SESSION_CHARS)
             path = root / "usr/chats" / str(i) / "chat.json"
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps({
@@ -79,6 +81,17 @@ async def check_coverage(
             "id": "old", "timestamp": (previous - timedelta(seconds=1)).isoformat(),
         })
         docs["generated"] = Document(page_content="generated", metadata={"id": "generated", "autodream_source": True})
+        # Chat 0's episodes reach its last message; chat 1's newest episode predates its last turn.
+        episode = lambda key, chat, saved, **extra: Document(page_content=key, metadata={
+            "id": key, "area": "episodes", "timestamp": saved.isoformat(timespec="seconds"), "chat": chat, **extra,
+        })
+        docs.update({d.metadata["id"]: d for d in [
+            episode("episode-b", "0", now), episode("episode-a", "0", now - timedelta(minutes=50), start="2026-12-02T09:10:00"),
+            episode("episode-behind", "1", now - timedelta(hours=2)),
+            episode("episode-dreamt", "0", previous - timedelta(hours=1)),
+            episode("fold", None, now, level=1),
+        ]})
+        episode_ids = {"episode-a", "episode-b", "episode-behind", "episode-dreamt", "fold"}
         docs["knowledge"] = Document(page_content="knowledge", metadata={"id": "knowledge", "knowledge_source": True})
         db = Mock()
         db.db.get_all_docs.return_value = docs
@@ -103,6 +116,8 @@ async def check_coverage(
                 assert message["message"].startswith("session-")
                 query_sessions.append(message["message"])
                 return message["message"]
+            if system == "fw.topic_summary.sys.md":
+                return "summarized"
             if system == "autodream.consolidate.sys.md":
                 consolidations.append(message)
                 if failure == "consolidation":
@@ -168,6 +183,12 @@ async def check_coverage(
             seen_vectors = [v["id"] for b in batches for v in json.loads(b["recent_vector_memories"])]
             assert seen_sessions == expected_sessions
             assert seen_vectors == expected_vectors
+            # Episodes stand in for a long chat's summary only when they cover it to the end.
+            transcripts = {s["context_id"]: s["transcript"] for b in batches for s in json.loads(b["recent_sessions"])}
+            expected_transcripts = {"0": "2026-12-02T09:10:00\nepisode-a\n\n" + docs["episode-b"].metadata["timestamp"] + "\nepisode-b", "1": "summarized"}
+            assert {k: v for k, v in transcripts.items() if k in expected_transcripts} == {
+                k: v for k, v in expected_transcripts.items() if k in expected_sessions
+            }
             assert len(query_sessions) == len(expected_sessions)
             assert all(len(json.loads(b["recent_sessions"])) <= 8 for b in batches)
             assert all(len(json.loads(b["recent_vector_memories"])) <= 16 for b in batches)
@@ -205,10 +226,12 @@ async def check_coverage(
             assert state["last_removed_memories"] == stats["removed_memories"] == len(superseded) + len(reviewed_away)
             assert state["review_cursor"][2] == "old"
             assert "Memory review skipped" in state["last_summary"] or failure != "review"
-            assert await dream.remove_raw_memories("default", {"generated": {}, "knowledge": {}}) == []
+            assert await dream.remove_raw_memories("default", {"generated": {}, "knowledge": {}, "fold": {}, "episode-a": {}}) == []
         else:
             db.delete_documents_by_ids.assert_not_awaited()
             assert not archive.exists() and not reviews
+        assert episode_ids <= set(docs)
+        assert await dream.load_episode_digests("default", None) == {}
         if runs:
             context.remove.assert_called_once()
             # Any attempt, failed or not, holds the next one back for min_hours.
@@ -296,6 +319,7 @@ def check_review():
         doc("main", "main", 1), doc("frag-new", "fragments", 9), doc("frag-old", "fragments", 2),
         doc("sol-new", "solutions", 8), doc("sol-old", "solutions", 3),
         doc("durable", "main", 1, autodream_source=True), doc("knowledge", "main", 1, knowledge_source=True),
+        doc("episode", "episodes", 1),
     ]
     window = lambda cursor, limit: [d.metadata["id"] for d in dream.select_review_window(docs, cursor, limit)]
     assert window(None, 9) == ["sol-old", "sol-new", "frag-old", "frag-new", "main"]

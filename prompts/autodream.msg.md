@@ -16,13 +16,13 @@ The durable index must stay under {{line_limit}} lines. The host will rebuild `M
 ```
 
 ## Recent Sessions Since Last Dream
-Each item includes the session id, first prompt, and a transcript excerpt.
+Each item includes the session id, first prompt, and a transcript excerpt. For a long session the transcript is a summary, or dated notes of what happened in order.
 ```json
 {{recent_sessions}}
 ```
 
 ## Recent Vector Memories Since Last Dream
-These come from the existing memory system and may already capture fragments or solutions.
+These come from the existing memory system and may already capture facts or procedures.
 ```json
 {{recent_vector_memories}}
 ```

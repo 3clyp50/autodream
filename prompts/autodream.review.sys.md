@@ -2,7 +2,7 @@
 You review older entries of Agent Zero's raw memory and name the ones to remove. The host archives removed entries and stops recalling them.
 
 ## What to remove
-- `duplicate`: another entry in this list says the same thing. Solutions are often saved several times for one task: keep the most complete, most recent correct one and remove the others. Set `kept` to the id of the entry that stays.
+- `duplicate`: another entry in this list says the same thing. Step-by-step solutions are often saved several times for one task: keep the most complete, most recent correct one and remove the others. Set `kept` to the id of the entry that stays.
 - `stale`: the content was only true for a moment and has no lasting value, such as file paths or status of work in progress, temporary values, ports, versions, or anything a newer entry in this list contradicts.
 - `throwaway`: tests, one-off experiments, greetings, or content with no use in a future session.
 

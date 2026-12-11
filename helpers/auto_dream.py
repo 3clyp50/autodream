@@ -63,6 +63,8 @@ VECTOR_STATE_SCHEMA = 2
 MAX_SECTION_CHARS = 1000
 MAX_REVIEW_INPUT_CHARS = 40000
 RAW_ARCHIVE_FILE = "memories.jsonl"
+# The timeline _memory records and folds on its own; dreams read it and never remove from it.
+EPISODES_AREA = "episodes"
 # Review order: solutions pile up fastest, then fragments, then main.
 REVIEW_AREAS = ("solutions", "fragments", "main")
 REVIEW_REASONS = ("duplicate", "stale", "throwaway")
@@ -196,6 +198,7 @@ async def _run_auto_dream(
             run_stats["output_tokens"] += tokens.approximate_tokens(response or "")
             return response
 
+        episode_digests = await load_episode_digests(memory_subdir, sessions_since(state))
         recent_vector_memories = (
             await load_recent_vector_memories(
                 memory_subdir=memory_subdir,
@@ -221,6 +224,14 @@ async def _run_auto_dream(
             # Summarize long transcripts safely using the standard utility prompts
             system_sum = agent.read_prompt("fw.topic_summary.sys.md")
             for session in session_batch:
+                # Episodes already tell a long chat turn by turn, once they reach its last message.
+                covered_through, digest = episode_digests.get(session.context_id, (None, ""))
+                if (
+                    len(session.transcript) > MAX_SESSION_CHARS
+                    and covered_through
+                    and covered_through >= session.last_message_at.replace(microsecond=0)
+                ):
+                    session.transcript = digest
                 if len(session.transcript) > MAX_SESSION_CHARS:
                     msg_sum = agent.read_prompt("fw.topic_summary.msg.md", content=session.transcript)
                     summary = await call_dream_model(system=system_sum, message=msg_sum)
@@ -776,8 +787,7 @@ async def remove_raw_memories(
     db = await Memory.get_by_subdir(memory_subdir, preload_knowledge=False)
     docs = [
         doc for doc in db.db.get_by_ids(list(removals))
-        if not doc.metadata.get("autodream_source") and not doc.metadata.get("knowledge_source")
-        and not (max_chars and len(doc.page_content) > max_chars)
+        if is_raw_memory(doc.metadata) and not (max_chars and len(doc.page_content) > max_chars)
     ]
     if not docs:
         return []
@@ -797,6 +807,15 @@ async def remove_raw_memories(
     return ids
 
 
+def is_raw_memory(metadata: dict[str, Any]) -> bool:
+    """What _memory saved from chats; not durable sections, knowledge, or the episode timeline."""
+    return not (
+        metadata.get("autodream_source")
+        or metadata.get("knowledge_source")
+        or metadata.get("area") == EPISODES_AREA
+    )
+
+
 def review_key(metadata: dict[str, Any]) -> list[Any]:
     area = str(metadata.get("area", ""))
     saved = parse_memory_timestamp(metadata.get("timestamp", "")) or datetime.min.replace(
@@ -814,9 +833,7 @@ def select_review_window(docs: list[Document], cursor: Any, limit: int) -> list[
     ordered = sorted(
         (
             doc for doc in docs
-            if doc.metadata.get("id")
-            and not doc.metadata.get("autodream_source")
-            and not doc.metadata.get("knowledge_source")
+            if doc.metadata.get("id") and is_raw_memory(doc.metadata)
         ),
         key=lambda doc: review_key(doc.metadata),
     )
@@ -918,6 +935,39 @@ async def review_raw_memories(
     return summary + ".", len(removed)
 
 
+async def load_episode_digests(
+    memory_subdir: str, since: datetime | None
+) -> dict[str, tuple[datetime, str]]:
+    """Per chat: when its newest episode was saved, and its episodes since the last dream in order."""
+    # A first dream reads whole chats, which may be older than their first episode.
+    if not since:
+        return {}
+    from plugins._memory.helpers.memory import Memory
+
+    db = await Memory.get_by_subdir(memory_subdir, preload_knowledge=False)
+    episodes: dict[str, list[tuple[datetime, str]]] = {}
+    for doc in db.db.get_all_docs().values():
+        metadata = doc.metadata or {}
+        saved = parse_memory_timestamp(metadata.get("timestamp", ""))
+        # Folded episodes carry no chat; they are older than any dream needs.
+        if metadata.get("area") != EPISODES_AREA or not metadata.get("chat") or not saved:
+            continue
+        if saved < since.replace(microsecond=0):
+            continue
+        episodes.setdefault(str(metadata["chat"]), []).append(
+            (saved, f"{metadata.get('start') or metadata['timestamp']}\n{doc.page_content}")
+        )
+    return {
+        chat: (
+            max(saved for saved, _ in items),
+            truncate_for_prompt(
+                "\n\n".join(text for _, text in sorted(items)), MAX_SESSION_CHARS * 15
+            ),
+        )
+        for chat, items in episodes.items()
+    }
+
+
 async def load_recent_vector_memories(
     memory_subdir: str,
     last_dream_at: datetime | None,
@@ -929,9 +979,7 @@ async def load_recent_vector_memories(
     recent: list[dict[str, Any]] = []
     for doc in docs:
         metadata = doc.metadata or {}
-        if metadata.get("autodream_source"):
-            continue
-        if metadata.get("knowledge_source"):
+        if not is_raw_memory(metadata):
             continue
 
         timestamp = parse_memory_timestamp(metadata.get("timestamp", ""))
@@ -982,7 +1030,7 @@ async def load_related_vector_memories(
             if found >= RELATED_VECTOR_PER_QUERY:
                 break
             metadata = doc.metadata or {}
-            if metadata.get("autodream_source") or metadata.get("knowledge_source"):
+            if not is_raw_memory(metadata):
                 continue
 
             doc_id = str(metadata.get("id", "") or "").strip()

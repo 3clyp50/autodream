@@ -33,6 +33,13 @@ costs one bounded dream instead of model calls for every old chat. Semantic
 searches use the chats in that same batch. Durable files and the index are
 refreshed between batches; consolidation runs once after the learning batches.
 
+A chat longer than 4,000 characters is shortened before the dream reads it. On
+Agent Zero versions whose `_memory` records episodes, the chat's episodes since
+the last dream are used for that, in order and with their dates, at no model
+cost. This happens only when the episodes reach the chat's last message. In
+every other case, including the first dream and older Agent Zero versions, the
+chat is summarized with one utility-model call as before.
+
 Progress is saved after every batch, and the batch's files are indexed for
 recall right away: chats from finished batches are not replayed when a later
 batch, consolidation, or vector sync fails. Chats active during a
@@ -85,16 +92,25 @@ entries that `_memory` saved, in two ways:
 
 - **Superseded entries.** When a dream writes a durable file and cites the
   fragment or main memories it was built from, those entries are retired, since
-  the file now carries what they said. Solutions are never retired this way,
-  because a summary would lose their steps. Entries longer than the 700
+  the file now carries what they said. Entries in the `solutions` area of
+  older Agent Zero versions are never retired this way, because a summary would
+  lose their steps. Entries longer than the 700
   characters the model is shown also stay.
 - **Review of older entries.** Each dream reads the next
   `review_memories_per_dream` raw entries (default 30, in full, within a
   40,000-character budget) and removes duplicates, stale entries, and throwaway
-  ones. It works through solutions first, then fragments, then main, oldest
+  ones. It works through solutions (where they exist) first, then fragments, then main, oldest
   first, and starts over when it reaches the end. A duplicate is only removed
   when the copy that stays is in the same batch. Stale and throwaway removals
   are limited to a quarter of the batch per dream.
+
+Episodes are never part of this cleanup. They are the timeline `_memory`
+records and folds on its own, so a dream reads them and leaves them in place,
+and they do not count toward the vector memories a dream covers.
+
+On Agent Zero versions without a `solutions` area, earlier solutions are `main`
+entries and are treated like any other: one can be retired once a durable file
+cites it, unless it is longer than 700 characters.
 
 Nothing is lost: every removed entry is first appended to
 `autodream/archive/memories.jsonl` with its content, metadata, and the reason.
